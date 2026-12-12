@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 // Store owns one serialized SQLite writer. Short explicit transactions also
@@ -93,5 +92,3 @@ CREATE INDEX IF NOT EXISTS records_pending ON records(device,id) WHERE state='pe
 CREATE INDEX IF NOT EXISTS records_photo ON records(blob) WHERE blob<>'';
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,device TEXT NOT NULL REFERENCES devices ON DELETE CASCADE,data TEXT NOT NULL);
 PRAGMA user_version=1;`
-
-func unix(ms int64) time.Time { return time.UnixMilli(ms).UTC() }

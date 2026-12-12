@@ -18,7 +18,7 @@ var DeviceID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 func (c Config) Validate() error {
 	u, e := url.Parse(c.Broker)
 	if e != nil || (u.Scheme != "tcp" && u.Scheme != "ssl" && u.Scheme != "tls") || u.User != nil || u.Hostname() == "" || u.Port() == "" || u.RawQuery != "" || u.Path != "" || u.Fragment != "" {
-		return errors.New("Broker 地址应为 tcp://主机:端口 或 ssl://主机:端口")
+		return errors.New("连接地址应为 tcp://主机:端口 或 ssl://主机:端口")
 	}
 	for _, topic := range []string{c.Topic, c.OnlineTopic, c.HeartbeatTopic} {
 		if strings.TrimSpace(topic) == "" || strings.ContainsAny(topic, "#+\x00") {
@@ -57,7 +57,7 @@ func (s *Store) Devices() ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Device{}
 	for rows.Next() {
 		d, err := readDevice(rows)

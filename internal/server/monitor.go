@@ -113,7 +113,7 @@ func (a *app) ws(c *gin.Context) {
 	if e != nil {
 		return
 	}
-	defer ws.Close()
+	defer func() { _ = ws.Close() }()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	prev := map[string]liveDevice{}

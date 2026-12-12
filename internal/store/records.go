@@ -110,7 +110,7 @@ func (s *Store) recordPage(cond string, args []any, order string, offset, limit 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		r, e := readRecord(rows)
 		if e != nil {
@@ -164,4 +164,8 @@ func (s *Store) Messages(after uint64, id string) ([]Message, uint64) {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, s.sequence
+}
+
+func (s *Store) Record(device string, id int64) (Record, error) {
+	return readRecord(s.QueryRow(recordFields+" WHERE device=? AND id=?", device, id))
 }

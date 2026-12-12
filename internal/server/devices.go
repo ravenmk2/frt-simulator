@@ -49,7 +49,7 @@ func (a *app) library(c *gin.Context) {
 			fail(c, e)
 			return
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		out := []library{}
 		for rows.Next() {
 			var item library

@@ -174,7 +174,7 @@ func (a *app) users(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	list := []user{}
 	for rows.Next() {
 		var u user
@@ -239,7 +239,7 @@ func (a *app) audits(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []gin.H{}
 	for rows.Next() {
 		var stamp int64

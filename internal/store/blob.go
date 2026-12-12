@@ -67,7 +67,7 @@ func readImage(data, uri string) ([]byte, error) {
 		if e != nil {
 			return nil, errors.New("照片下载失败")
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("照片服务器返回 %d", resp.StatusCode)
 		}

@@ -25,7 +25,7 @@ func (s *Store) PersonIDs(device string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	ids := []string{}
 	for rows.Next() {
 		var id string
@@ -67,7 +67,7 @@ func (s *Store) SearchPersons(device, q, from, to string, offset, limit int) ([]
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	people := []Person{}
 	for rows.Next() {
 		p, err := readPerson(rows)
@@ -144,7 +144,7 @@ func (s *Store) PutPeople(device string, people []Person) error {
 		if err != nil {
 			return err
 		}
-		defer stmt.Close()
+		defer func() { _ = stmt.Close() }()
 		now := time.Now().UTC()
 		seen := map[string]bool{}
 		for i := range people {

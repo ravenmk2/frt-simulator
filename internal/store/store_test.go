@@ -19,7 +19,7 @@ func TestSharedPictures(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	for _, id := range []string{"a", "b"} {
 		if e = db.Write(func(tx *sql.Tx) error { return PutDevice(tx, Device{ID: id, Config: Defaults()}, false) }); e != nil {
 			t.Fatal(e)
