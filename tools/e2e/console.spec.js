@@ -74,5 +74,3 @@ test('initialize a private instance, create terminals and preview an offline eve
     }
   }
 })
-
-
