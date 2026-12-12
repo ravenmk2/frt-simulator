@@ -4,3 +4,8 @@
 
 /dist/
 /web/dist/
+/data/
+/web/node_modules/
+/web/*.tsbuildinfo
+*.exe
+.env
