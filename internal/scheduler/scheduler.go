@@ -40,6 +40,13 @@ type Task struct {
 }
 
 func (t Task) validate() error {
+	seen := make(map[string]bool, len(t.CustomIDs))
+	for _, id := range t.CustomIDs {
+		if id == "" || seen[id] {
+			return errors.New("任务人员编号为空或重复")
+		}
+		seen[id] = true
+	}
 	if t.MinMs < 1 || t.MaxMs < t.MinMs || t.MaxMs > 86400000 || t.Limit < 0 || t.Success < 0 || t.Success > 100 || t.Picture < 0 || t.Picture > 100 || t.StaggerMs < 0 || t.StaggerMs > 86400000 {
 		return errors.New("请检查识别间隔、次数或比例")
 	}
@@ -111,7 +118,7 @@ func (s *Scheduler) List() ([]Task, error) {
 	if e != nil {
 		return nil, e
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Task{}
 	for rows.Next() {
 		var t Task
@@ -172,12 +179,28 @@ func (s *Scheduler) Create(ids []string, t Task) error {
 		return nil
 	})
 	if e != nil {
+		// A failed edit must not orphan a previously running schedule.
+		if t.ID != 0 {
+			if old, err := s.load(t.ID); err == nil && old.State == "running" {
+				s.launch(old)
+			}
+		}
 		return e
 	}
 	for _, job := range created {
 		s.launch(job)
 	}
 	return nil
+}
+func (s *Scheduler) load(id int64) (Task, error) {
+	var t Task
+	var data string
+	if err := s.db.QueryRow("SELECT data FROM tasks WHERE id=?", id).Scan(&data); err != nil {
+		return t, err
+	}
+	err := json.Unmarshal([]byte(data), &t)
+	t.ID = id
+	return t, err
 }
 func (s *Scheduler) Action(ids []int64, action string) error {
 	if action != "pause" && action != "stop" && action != "start" && action != "delete" {
@@ -196,15 +219,10 @@ func (s *Scheduler) Action(ids []int64, action string) error {
 			}
 			continue
 		}
-		var data string
-		var t Task
-		if e := s.db.QueryRow("SELECT data FROM tasks WHERE id=?", id).Scan(&data); e != nil {
+		t, e := s.load(id)
+		if e != nil {
 			return e
 		}
-		if e := json.Unmarshal([]byte(data), &t); e != nil {
-			return e
-		}
-		t.ID = id
 		if action == "start" && (t.State == "done" || t.State == "stopped") {
 			t.Count = 0
 			t.Failed = 0
@@ -259,10 +277,16 @@ func (s *Scheduler) launch(t Task) {
 }
 func (s *Scheduler) run(ctx context.Context, t Task) {
 	wait := time.Duration(rand.IntN(t.StaggerMs+1)) * time.Millisecond
+	if t.Start != nil {
+		wait += max(time.Until(*t.Start), 0)
+	}
 	var people []string
 	var refresh time.Time
 	var cursor int
 	for {
+		if t.End != nil {
+			wait = min(wait, time.Until(*t.End))
+		}
 		if wait > 0 {
 			select {
 			case <-ctx.Done():
@@ -340,8 +364,5 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 			return
 		}
 		wait = time.Duration(t.MinMs+rand.IntN(t.MaxMs-t.MinMs+1)) * time.Millisecond
-		if t.End != nil {
-			wait = min(wait, max(time.Duration(0), time.Until(*t.End)))
-		}
 	}
 }
