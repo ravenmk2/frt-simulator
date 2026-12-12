@@ -136,16 +136,18 @@ func templateConfig(db querier, id string, cfg *store.Config) error {
 	if e := db.QueryRow("SELECT config FROM templates WHERE id=?", id).Scan(&raw); e != nil {
 		return e
 	}
+	*cfg = store.Defaults()
 	return json.Unmarshal([]byte(raw), cfg)
 }
 func mergeConfig(cfg *store.Config, raw json.RawMessage) error {
-	old := cfg.Password
+	old, previousBroker := cfg.Password, cfg.Broker
+	cfg.Password = ""
 	if len(raw) > 0 {
 		if e := json.Unmarshal(raw, cfg); e != nil {
 			return e
 		}
 	}
-	if cfg.Password == "" {
+	if cfg.Password == "" && cfg.Broker == previousBroker {
 		cfg.Password = old
 	}
 	return cfg.Validate()
@@ -153,9 +155,9 @@ func mergeConfig(cfg *store.Config, raw json.RawMessage) error {
 func (a *app) saveDevices(c *gin.Context) {
 	var req struct {
 		Devices []struct {
-			ID, Name, GroupID, TemplateID string
-			Config                        json.RawMessage
-			Enabled                       *bool
+			ID, Name, GroupID, TemplateID, CopyFrom string
+			Config                                  json.RawMessage
+			Enabled                                 *bool
 		}
 		Update bool
 	}
@@ -173,7 +175,17 @@ func (a *app) saveDevices(c *gin.Context) {
 	e := a.db.Write(func(tx *sql.Tx) error {
 		for _, v := range req.Devices {
 			ids = append(ids, v.ID)
+			if a.reserved[v.ID] {
+				return errors.New("设备编号已保留给真实终端")
+			}
 			d := store.Device{ID: v.ID, Config: store.Defaults()}
+			if !req.Update && v.CopyFrom != "" {
+				source, e := store.DeviceIn(tx, v.CopyFrom)
+				if e != nil {
+					return e
+				}
+				d.Config, d.TemplateID = source.Config, source.TemplateID
+			}
 			if req.Update {
 				var e error
 				d, e = store.DeviceIn(tx, v.ID)
@@ -230,6 +242,9 @@ func (a *app) deviceAction(c *gin.Context) {
 	var changed []store.Device
 	e := a.db.Write(func(tx *sql.Tx) error {
 		for _, id := range req.IDs {
+			if req.Action == "start" && a.reserved[id] {
+				return errors.New("设备编号已保留给真实终端")
+			}
 			d, e := store.DeviceIn(tx, id)
 			if e != nil {
 				return e

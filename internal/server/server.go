@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -18,6 +19,7 @@ import (
 )
 
 type app struct {
+	reserved map[string]bool
 	db       *store.Store
 	manager  *terminal.Manager
 	jobs     *scheduler.Scheduler
@@ -28,6 +30,12 @@ type app struct {
 }
 
 func New(ctx context.Context, db *store.Store) (http.Handler, func(), error) {
+	reserved := map[string]bool{}
+	for id := range strings.SplitSeq(os.Getenv("FRT_RESERVED_IDS"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			reserved[id] = true
+		}
+	}
 	manager := terminal.New(db, 50)
 	ds, e := db.Devices()
 	if e != nil {
@@ -35,6 +43,13 @@ func New(ctx context.Context, db *store.Store) (http.Handler, func(), error) {
 		return nil, nil, e
 	}
 	for _, d := range ds {
+		if d.Enabled && reserved[d.ID] {
+			if _, err := db.Exec("UPDATE devices SET enabled=0 WHERE id=?", d.ID); err != nil {
+				manager.Close()
+				return nil, nil, err
+			}
+			continue
+		}
 		if d.Enabled {
 			manager.Sync(d)
 		}
@@ -45,7 +60,7 @@ func New(ctx context.Context, db *store.Store) (http.Handler, func(), error) {
 		return nil, nil, e
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	a := &app{db: db, manager: manager, jobs: jobs, ctx: ctx}
+	a := &app{db: db, manager: manager, jobs: jobs, ctx: ctx, reserved: reserved}
 	done := make(chan struct{})
 	go func() { defer close(done); a.collect() }()
 	return a.routes(), func() { cancel(); <-done; jobs.Close(); manager.Close() }, nil
@@ -94,6 +109,8 @@ func (a *app) routes() http.Handler {
 		api.POST(path, a.savePeople)
 	}
 	api.POST("/recognize", a.recognize)
+	api.POST("/recognize/preview", a.recognize)
+	api.POST("/records/replay", a.replay)
 	api.GET("/records", a.records)
 	api.GET("/tasks", a.tasks)
 	api.POST("/tasks", a.tasks)

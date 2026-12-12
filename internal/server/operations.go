@@ -120,6 +120,15 @@ func (a *app) recognize(c *gin.Context) {
 		return
 	}
 	c.Set("target", req.DeviceID+" "+req.CustomID)
+	if c.FullPath() == "/api/recognize/preview" {
+		packet, e := a.manager.Preview(req.DeviceID, req.Recognition)
+		if e != nil {
+			fail(c, e)
+			return
+		}
+		c.JSON(200, packet)
+		return
+	}
 	r, e := a.manager.Recognize(req.DeviceID, req.Recognition)
 	if e != nil {
 		fail(c, e)
@@ -175,4 +184,16 @@ func (a *app) storage(c *gin.Context) {
 		return
 	}
 	c.JSON(200, s)
+}
+
+func (a *app) replay(c *gin.Context) {
+	var req struct {
+		DeviceID string
+		ID       int64
+	}
+	if !bind(c, &req) {
+		return
+	}
+	c.Set("target", fmt.Sprintf("%s #%d", req.DeviceID, req.ID))
+	finish(c, a.manager.Replay(req.DeviceID, req.ID))
 }
