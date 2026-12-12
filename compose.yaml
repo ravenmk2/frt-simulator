@@ -25,6 +25,27 @@ services:
         soft: 65536
         hard: 65536
 
+  lab:
+    profiles: [lab]
+    build:
+      context: ./tools/lab
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    network_mode: service:simulator
+    depends_on:
+      simulator:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["-port", "1883", "-delay", "${FRT_LAB_DELAY:-20ms}", "-drop-every", "${FRT_LAB_DROP_EVERY:-0}"]
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
 volumes:
   simulator-data:
 
