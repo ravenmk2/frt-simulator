@@ -26,6 +26,12 @@ go build -o dist/frt-simulator.exe ./cmd/frt-simulator
 
 独立开发界面时，在另一个终端执行 `npm run dev --prefix web`，Vite 将 `/api` 和 WebSocket 请求代理到本机 8080。修改前端后需要重新生成 `dist` 并重新编译二进制。`bash scripts/build.sh` 可生成多个操作系统和架构的文件。
 
+## 控制台版本
+
+菜单底部显示构建时的 `git describe --tags --always --dirty` 结果，点击整行可在新标签页打开 GitHub 仓库。Vite 在启动或构建时优先读取 `FRT_VERSION`，否则执行上述 Git 命令，无法读取时显示 `dev`。切换提交或创建标签后，重新构建前端和 Go 程序才能更新内嵌版本。
+
+`scripts/build.sh`、GitHub Actions 开发镜像和发布流程将同一版本写入前端与 Go 启动日志。直接执行 `go build` 时可通过 `-ldflags "-X main.version=…"` 指定日志版本。Docker 源码构建见 [Compose 变量](configuration.md#compose-变量)。
+
 ## 测试层次
 
 1. 运行 `go vet ./...`、`go test -count=1 ./...`、`golangci-lint run ./...`。支持 CGO 和竞态检测的开发机另跑 `CGO_ENABLED=1 go test -race ./...`。主模块覆盖权限、任务边界、共享文件、重试和真实 TCP 报文。

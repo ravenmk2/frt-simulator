@@ -9,7 +9,7 @@ builds:
     goarch: [amd64, arm64]
     env: [CGO_ENABLED=0]
     ldflags:
-      - -s -w -X main.version={{.Version}}
+      - -s -w -X main.version={{ or (index .Env "FRT_VERSION") .Version }}
 
 archives:
   - formats: [tar.gz]

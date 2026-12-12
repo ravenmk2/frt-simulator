@@ -16,7 +16,7 @@ platforms=(
 
 # embed scenario: build the frontend (or write a web/dist placeholder until
 # the frontend exists); see scripts/build-web.sh
-bash scripts/build-web.sh
+FRT_VERSION="$VERSION" bash scripts/build-web.sh
 
 
 # --install: build for the current platform only and install to ~/.local/bin (CLI-style projects)

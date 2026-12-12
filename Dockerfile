@@ -1,10 +1,12 @@
+ARG VERSION=dev
 FROM node:24-alpine AS ui
 WORKDIR /src/web
 COPY web/package*.json ./
 ARG NPM_REGISTRY=https://registry.npmjs.org
 RUN npm ci --no-fund --no-audit --registry="$NPM_REGISTRY"
 COPY web/ ./
-RUN npm run build
+ARG VERSION
+RUN FRT_VERSION="$VERSION" npm run build
 
 FROM golang:1.26-alpine AS builder
 WORKDIR /src
@@ -15,7 +17,7 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY web/embed.go ./web/
 COPY --from=ui /src/web/dist/ ./web/dist/
-ARG VERSION=dev
+ARG VERSION
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/frt-simulator ./cmd/frt-simulator
 
 FROM alpine:3

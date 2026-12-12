@@ -37,6 +37,8 @@ jobs:
       CGO_ENABLED: 0
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v7
         with:
@@ -65,4 +67,4 @@ jobs:
           cd tools/e2e
           npm ci
           npx playwright install --with-deps chromium --only-shell
-          npm test
+          FRT_VERSION="$(git describe --tags --always --dirty)" npm test

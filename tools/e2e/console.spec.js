@@ -20,6 +20,20 @@ test('initialize a private instance, create terminals and preview an offline eve
   page.on('response', r => { if (!r.ok() && r.status() >= 400) errors.push(r.url() + ' ' + r.status()) })
   const button = name => page.getByRole('button', {name})
   const nav = id => page.locator('nav a[href="#' + id + '"]').click()
+  const checkVersion = async () => {
+    const link = page.locator('a.sidebar-foot:visible')
+    await expect(link).toBeInViewport({ratio: 1})
+    await expect(link).toHaveText(process.env.FRT_VERSION || /\S+/)
+    await expect(link).toHaveAttribute('href', 'https://github.com/ravenmk2/frt-simulator')
+    await expect(link).toHaveAttribute('target', '_blank')
+    await expect(link.locator('svg.lucide-git-commit-horizontal')).toBeVisible()
+    const columns = item => item.evaluate(a => {
+      const label = document.createRange()
+      label.selectNodeContents(a.lastChild)
+      return [a.querySelector('svg').getBoundingClientRect().left, label.getBoundingClientRect().left]
+    })
+    expect(await columns(link)).toEqual(await columns(page.locator('nav:visible a').first()))
+  }
   const shot = name => page.screenshot({path:testInfo.outputPath(name + '.png'), animations:'disabled'})
   try {
     await expect.poll(async () => (await fetch(base + '/healthz').catch(() => null))?.status).toBe(200)
@@ -58,10 +72,14 @@ test('initialize a private instance, create terminals and preview an offline eve
       await expect(page.locator('nav [aria-current=page]')).toHaveAttribute('href','#'+id)
       await expect(page.locator('h1').first()).toBeVisible()
     }
+    await checkVersion()
     await shot('dashboard')
     await page.setViewportSize({width:390,height:844})
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     await shot('mobile')
+    await button('打开导航').click()
+    await checkVersion()
+    await shot('mobile-menu')
     expect(errors).toEqual([])
   } catch (error) {
     console.error(errors)

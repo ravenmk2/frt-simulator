@@ -28,7 +28,13 @@ FRT_LAB_DELAY=20ms
 FRT_LAB_DROP_EVERY=0
 ```
 
-`FRT_IMAGE` 为本机构建的镜像标签，`FRT_VERSION` 注入启动日志中的版本号。`GOPROXY`、`NPM_REGISTRY` 只影响构建。`FRT_LAB_DELAY` 设置独立平台的回复等待时间，`FRT_LAB_DROP_EVERY` 非零时每 N 条丢弃一次 `PushAck`。设为 1 将持续阻塞需要确认的记录。
+`FRT_IMAGE` 为本机构建的镜像标签。`FRT_VERSION` 在构建时写入菜单底部和启动日志，默认值为 `dev`。Docker 构建上下文不含 Git 历史，在项目根目录执行以下命令可传入当前版本。
+
+```sh
+FRT_VERSION="$(git describe --tags --always --dirty)" docker compose build simulator
+```
+
+`GOPROXY`、`NPM_REGISTRY` 只影响构建。`FRT_LAB_DELAY` 设置独立平台的回复等待时间，`FRT_LAB_DROP_EVERY` 非零时每 N 条丢弃一次 `PushAck`。设为 1 将持续阻塞需要确认的记录。
 
 ## 设备参数
 

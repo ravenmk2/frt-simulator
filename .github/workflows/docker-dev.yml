@@ -62,6 +62,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Resolve simulator version
+        run: |
+          version=$(git describe --tags --always --dirty)
+          echo "FRT_VERSION=$version" >> "$GITHUB_ENV"
+
       - name: Build web frontend
         shell: bash
         run: bash scripts/build-web.sh
@@ -71,9 +76,7 @@ jobs:
           CGO_ENABLED: 0
           GOOS: linux
           GOARCH: amd64
-        run: |
-          VERSION=$(git describe --tags --always --dirty)
-          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o frt-simulator ./cmd/frt-simulator
+        run: go build -trimpath -ldflags "-s -w -X main.version=$FRT_VERSION" -o frt-simulator ./cmd/frt-simulator
       - name: Compute image name
         id: image
         env:

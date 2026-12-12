@@ -1,8 +1,22 @@
+import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+function buildVersion() {
+  if (process.env.FRT_VERSION) return process.env.FRT_VERSION
+  try {
+    return execFileSync('git', ['describe', '--tags', '--always', '--dirty'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+  } catch {
+    return 'dev'
+  }
+}
+
 export default defineConfig({
   plugins: [react()],
+  define: { 'import.meta.env.VITE_FRT_VERSION': JSON.stringify(buildVersion()) },
   build: {
     rolldownOptions: {
       output: {

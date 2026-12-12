@@ -5,8 +5,8 @@ import {
   BookOpenText,
   ChevronDown,
   Database,
-  Fingerprint,
   FolderCog,
+  GitCommitHorizontal,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -169,9 +169,16 @@ function Console({ user, logout }: { user: User; logout: () => void }) {
           </div>
         ))}
       </nav>
-      <div className="sidebar-foot">
-        <Fingerprint size={16} /> MQTT · 协议 V2.0.3
-      </div>
+      <a
+        className="sidebar-foot"
+        href="https://github.com/ravenmk2/frt-simulator"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="在 GitHub 查看项目"
+      >
+        <GitCommitHorizontal size={17} aria-hidden="true" />
+        {import.meta.env.VITE_FRT_VERSION}
+      </a>
     </>
   )
   return (
