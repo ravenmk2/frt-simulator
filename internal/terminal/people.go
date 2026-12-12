@@ -105,6 +105,9 @@ func (l *link) edit(in fields, p store.Person, batch bool) (store.Person, int) {
 	if _, ok := in["name"]; ok {
 		p.Name = text(in["name"])
 	}
+	if p.Name == "" {
+		p.Name = id
+	}
 	if _, ok := in["personType"]; ok {
 		p.Type = number(in["personType"], -1)
 	}

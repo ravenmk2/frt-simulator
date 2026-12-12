@@ -71,8 +71,18 @@ func (m *Manager) Sync(d store.Device) {
 		old.cancel()
 		previous = old.done
 	}
+	if d.Name == "" {
+		d.Name = d.ID
+	}
+	if d.Config.BeginTime == "" {
+		d.Config.BeginTime = time.Now().Add(time.Duration(d.Config.Offset) * time.Second).Format(deviceTime)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &session{manager: m, id: d.ID, name: d.Name, config: d.Config, ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), reboot: make(chan struct{}, 1), status: Status{State: "connecting"}}
+	s := &session{
+		manager: m, id: d.ID, name: d.Name, config: d.Config, ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), wake: make(chan struct{}, 1), reboot: make(chan struct{}, 1),
+		status: Status{State: "connecting"},
+	}
 	m.devices[d.ID] = s
 	m.wg.Go(func() {
 		defer close(s.done)
@@ -180,6 +190,11 @@ func pause(ctx context.Context, d time.Duration) bool {
 
 func (s *session) run() {
 	defer s.setState("stopped", "")
+	if err := s.cfg().Validate(); err != nil {
+		s.setState("retrying", err.Error())
+		<-s.ctx.Done()
+		return
+	}
 	for s.ctx.Err() == nil {
 		select {
 		case <-s.ctx.Done():

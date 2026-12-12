@@ -26,6 +26,7 @@ type link struct {
 	batchDone  chan fields
 	busy       bool
 	ready      bool
+	readyAt    time.Time
 	restart    bool
 	inflight   map[string]delivery
 	replay     map[string]*replay
@@ -49,7 +50,11 @@ func (s *session) connect() error {
 	defer l.batch.Wait()
 	defer cancel()
 
-	inbox := make(chan []byte, 16)
+	type frame struct {
+		data []byte
+		size int
+	}
+	inbox := make(chan frame, 16)
 	lost := make(chan error, 1)
 	will, _ := json.Marshal(message("Offline", fields{"facesluiceId": s.id}))
 	opt := mqtt.NewClientOptions().AddBroker(cfg.Broker).SetClientID(s.id).
@@ -70,12 +75,21 @@ func (s *session) connect() error {
 		if m.Topic() != l.base {
 			return
 		}
-		if len(m.Payload()) > maxDownlink {
-			s.reportError("MQTT message exceeds 1 MiB")
-			return
+		f := frame{data: m.Payload(), size: len(m.Payload())}
+		if f.size > maxDownlink {
+			// Retain only correlation fields for the protocol's 460 reply.
+			var header struct {
+				Operator  string `json:"operator"`
+				MessageID string `json:"messageId"`
+			}
+			if err := json.Unmarshal(f.data, &header); err != nil || len(header.Operator) > 64 || len(header.MessageID) > 512 {
+				s.reportError("MQTT message exceeds 1 MiB")
+				return
+			}
+			f.data, _ = json.Marshal(header)
 		}
 		select {
-		case inbox <- m.Payload():
+		case inbox <- f:
 		default:
 			s.reportError("MQTT command queue full")
 		}
@@ -95,8 +109,9 @@ func (s *session) connect() error {
 
 	s.setState("waiting", "")
 	defer func() {
+		s.setState("connecting", "")
 		if l.client.IsConnectionOpen() {
-			_ = l.publish(s.cfg().OnlineTopic, message("Offline", fields{"facesluiceId": s.id, "time": s.now().Format(deviceTime)}))
+			_ = l.publish(cfg.OnlineTopic, message("Offline", fields{"facesluiceId": s.id, "time": s.now().Format(deviceTime)}))
 		}
 	}()
 	if err := l.online(); err != nil {
@@ -127,17 +142,22 @@ func (s *session) connect() error {
 			if err := l.publish(s.cfg().HeartbeatTopic, message("HeartBeat", fields{"facesluiceId": s.id, "time": s.now().Format(deviceTime)})); err != nil {
 				return err
 			}
-		case raw := <-inbox:
+		case f := <-inbox:
 			var req fields
-			if err := json.Unmarshal(raw, &req); err != nil || text(req["operator"]) == "" || len(text(req["operator"])) > 64 {
+			if err := json.Unmarshal(f.data, &req); err != nil || text(req["operator"]) == "" || len(text(req["operator"])) > 64 {
 				s.reportError("invalid MQTT command")
 				continue
 			}
-			l.trace("in", l.base, req, len(raw))
+			l.trace("in", l.base, req, f.size)
+			if f.size > maxDownlink {
+				out = failure(req, l.id, 460, "Data out of range")
+				break
+			}
 			if req["operator"] == "Online-Ack" {
 				info, _ := req["info"].(fields)
 				if info["facesluiceId"] == s.id && info["result"] == "ok" && !l.ready {
 					l.ready = true
+					l.readyAt = s.now()
 					s.setState("online", "")
 					retry.Stop()
 					signal(s.wake)

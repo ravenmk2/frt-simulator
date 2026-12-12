@@ -104,7 +104,7 @@ func TestSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	d.Config.Broker = "tcp://" + ln.Addr().String()
 	d.Config.Heartbeat, d.Config.OnlineRetry, d.Config.AckTimeout, d.Config.Reconnect = 1, 1, 1, 1
 	d.Config.Resume, d.Config.DoorMode, d.Config.RebootMs = true, 3, 1
@@ -122,6 +122,8 @@ func TestSession(t *testing.T) {
 		t.Fatal("wrong device accepted")
 	}
 	p.command("Online-Ack", on)
+	p.command("EditPerson", fields{"customId": "A", "name": "demo", "pic": strings.Repeat("x", maxDownlink)})
+	check(t, p.receive(p.base+"/Ack", "EditPerson-Ack"), "460")
 	p.command("EditPerson", fields{"customId": "A", "name": "demo", "pic": photo(t)})
 	check(t, p.receive(p.base+"/Ack", "EditPerson-Ack"), "200")
 	r, err := m.Recognize(d.ID, store.Recognition{CustomID: "A", Status: 1})

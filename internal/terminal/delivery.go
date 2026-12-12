@@ -73,7 +73,16 @@ func (l *link) next(kind string) (delivery, error) {
 		delete(l.replay, kind)
 	}
 	r, err := l.db.FirstPending(l.id, kind)
-	return delivery{record: r, realtime: r.Attempts == 0 && number(r.Info["Sendintime"], 0) == 1}, err
+	if err != nil {
+		return delivery{}, err
+	}
+	// A process exit between committing and the first publish leaves a
+	// zero-attempt row in the outbox. It still belongs to the old session.
+	realtime := r.Attempts == 0 && number(r.Info["Sendintime"], 0) == 1 && !r.Time.Before(l.readyAt)
+	if !realtime && r.Info != nil {
+		r.Info["Sendintime"] = 0
+	}
+	return delivery{record: r, realtime: realtime}, nil
 }
 
 // Process at most one record per stream before yielding to incoming
@@ -162,7 +171,7 @@ func (l *link) pushAck(req, info fields) fields {
 	if !c.Resume || !enabled(c, kind) {
 		return failure(req, l.id, 466, "Resume or upload disabled")
 	}
-	if info["result"] == "fail" {
+	if result, exists := info["result"]; exists && result != "ok" {
 		return failure(req, l.id, 468, "SetItemPushed error")
 	}
 	ack := reply(req, l.id, fields{"PushAckType": text(typ), "SnapOrRecordID": text(id)})

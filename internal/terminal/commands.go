@@ -67,10 +67,16 @@ func (l *link) handle(req fields) fields {
 	if err := l.saveConfig(c); err != nil {
 		return failure(req, l.id, 462, "Parameter error")
 	}
+	if op == "SetSysTime" {
+		l.readyAt = l.now()
+	}
 	return reply(req, l.id, nil)
 }
 
 func (l *link) saveConfig(c store.Config) error {
+	if err := l.ctx.Err(); err != nil {
+		return err
+	}
 	if err := l.db.UpdateConfig(l.id, c); err != nil {
 		return err
 	}
@@ -167,7 +173,11 @@ func (l *link) updateMQTT(req, info fields, c store.Config) fields {
 	}
 	// Both the will and transport keep-alive are negotiated at CONNECT.
 	l.restart = c.KeepAlive != old.KeepAlive || c.OnlineTopic != old.OnlineTopic
-	clear(l.inflight)
+	for kind := range l.inflight {
+		if !c.Resume || !enabled(c, kind) || !begin.IsZero() {
+			delete(l.inflight, kind)
+		}
+	}
 	signal(l.wake)
 	return reply(req, l.id, nil)
 }
