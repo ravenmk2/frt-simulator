@@ -41,18 +41,19 @@ func (m *Manager) SetRate(rate int) {
 }
 
 type session struct {
-	manager    *Manager
-	id, name   string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	wake       chan struct{}
-	reboot     chan struct{}
-	mu         sync.RWMutex
-	config     store.Config
-	status     Status
-	lastTime   time.Time
-	lastPerson string
+	manager      *Manager
+	id, name     string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
+	wake         chan struct{}
+	reboot       chan struct{}
+	singleReplay chan replayRequest
+	mu           sync.RWMutex
+	config       store.Config
+	status       Status
+	lastTime     time.Time
+	lastPerson   string
 }
 
 func (m *Manager) Sync(d store.Device) {
@@ -81,7 +82,7 @@ func (m *Manager) Sync(d store.Device) {
 	s := &session{
 		manager: m, id: d.ID, name: d.Name, config: d.Config, ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), wake: make(chan struct{}, 1), reboot: make(chan struct{}, 1),
-		status: Status{State: "connecting"},
+		status: Status{State: "connecting"}, singleReplay: make(chan replayRequest),
 	}
 	m.devices[d.ID] = s
 	m.wg.Go(func() {

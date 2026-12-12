@@ -9,6 +9,50 @@ import (
 	"github.com/ravenmk2/frt-simulator/internal/store"
 )
 
+var ErrBusy = errors.New("设备正忙或该记录仍在等待上报确认")
+
+type replayRequest struct {
+	id     int64
+	result chan error
+}
+
+// Replay submits one saved record to the same per-kind stream as manual
+// MQTT replay. A successful return means accepted, not platform-confirmed.
+func (m *Manager) Replay(device string, recordID int64) error {
+	s := m.get(device)
+	if s == nil || !m.Online(device) {
+		return ErrOffline
+	}
+	request := replayRequest{id: recordID, result: make(chan error, 1)}
+	select {
+	case s.singleReplay <- request:
+		return <-request.result
+	case <-s.ctx.Done():
+		return ErrOffline
+	case <-time.After(time.Second):
+		return ErrBusy
+	}
+}
+
+func (l *link) queueOne(id int64) error {
+	if !l.ready || l.ctx.Err() != nil {
+		return ErrOffline
+	}
+	r, err := l.db.Record(l.id, id)
+	if err != nil {
+		return err
+	}
+	if !enabled(l.cfg(), r.Kind) {
+		return errors.New("该类型记录的上传功能未开启")
+	}
+	if _, busy := l.inflight[r.Kind]; busy || l.replay[r.Kind] != nil || r.State == "pending" {
+		return ErrBusy
+	}
+	l.replay[r.Kind] = &replay{total: 1, page: []store.Record{r}}
+	signal(l.wake)
+	return nil
+}
+
 // Each database has an independent stop-and-wait stream. Retry the same
 // database ID, never create a second history entry for a retransmission.
 type delivery struct {

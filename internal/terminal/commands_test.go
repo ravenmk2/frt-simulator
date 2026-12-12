@@ -208,3 +208,32 @@ func TestRedact(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPreviewWithoutWrites(t *testing.T) {
+	m, d := fixture(t)
+	if _, err := m.db.UpsertPerson(d.ID, store.Person{CustomID: "one", Name: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	req := store.Recognition{CustomID: "one", Status: 1, Similarity: 95, Pic: photo(t), Time: time.Now()}
+	packet, err := m.Preview(d.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := packet["info"].(fields)
+	if packet["operator"] != "RecPush" || info["RecordID"] != "<ID>" || info["pic"] != "data:image/jpeg;base64,<IMAGE>" || info["personName"] != "demo" {
+		t.Fatal(info)
+	}
+	packet, err = m.Preview(d.ID, store.Recognition{})
+	if err != nil || packet["operator"] != "StrSnapPush" || packet["info"].(fields)["SnapID"] != "<ID>" {
+		t.Fatal(packet, err)
+	}
+	if _, count, err := m.db.Records(d.ID, "", 0, 0); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if seq, _, _ := m.db.Counters(); seq != 0 {
+		t.Fatal("preview published a message")
+	}
+	if err = m.Replay(d.ID, 1); !errors.Is(err, ErrOffline) {
+		t.Fatal(err)
+	}
+}

@@ -1,7 +1,9 @@
 package terminal
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -166,6 +168,21 @@ func TestSession(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("door events %d, expected 1", count)
 	}
+	if err = m.Replay(d.ID, 999999); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if err = m.Replay(d.ID, r2.ID); err != nil {
+		t.Fatal(err)
+	}
+	single := p.receive(p.base+"/Rec", "RecPush")["info"].(fields)
+	if single["RecordID"] != text(r2.ID) || single["PushType"] != "2" || single["Sendintime"] != float64(0) {
+		t.Fatal("single replay metadata")
+	}
+	if err = m.Replay(d.ID, r2.ID); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	p.command("PushAck", ack)
+	check(t, p.receive(p.base+"/Ack", "PushAck-Ack"), "200")
 
 	_, err = m.Recognize(d.ID, store.Recognition{})
 	if err != nil {

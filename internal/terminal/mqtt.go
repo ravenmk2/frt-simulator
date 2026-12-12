@@ -132,6 +132,8 @@ func (s *session) connect() error {
 			return nil
 		case <-s.reboot:
 			return nil
+		case r := <-s.singleReplay:
+			r.result <- l.queueOne(r.id)
 		case err := <-lost:
 			return err
 		case <-retry.C:

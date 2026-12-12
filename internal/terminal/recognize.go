@@ -23,25 +23,26 @@ func (m *Manager) Recognize(id string, req store.Recognition) (store.Record, err
 	return m.recognize(id, req, false)
 }
 
-func (m *Manager) recognize(id string, req store.Recognition, remote bool) (store.Record, error) {
+// Preview does not consume a record number, reserve a recognition interval,
+// write a photo or enqueue a message. The real payload builder is shared.
+func (m *Manager) Preview(id string, req store.Recognition) (map[string]any, error) {
+	d, err := m.db.Device(id)
+	if err != nil {
+		return nil, err
+	}
+	r, err := m.prepare(id, d.Config, req, m.Online(id), false)
+	if err != nil {
+		return nil, err
+	}
+	picture := ""
+	if r.Blob != "" || req.Pic != "" {
+		picture = "data:image/jpeg;base64,<IMAGE>"
+	}
+	return reportPacket(r, d.Name, "<ID>", picture, false), nil
+}
+
+func (m *Manager) prepare(id string, cfg store.Config, req store.Recognition, online, remote bool) (store.Record, error) {
 	var r store.Record
-	s := m.get(id)
-	var cfg store.Config
-	online := false
-	if s != nil {
-		s.mu.RLock()
-		cfg, online = s.config, s.status.State == "online"
-		s.mu.RUnlock()
-	} else if req.Offline {
-		d, err := m.db.Device(id)
-		if err != nil {
-			return r, err
-		}
-		cfg = d.Config
-	}
-	if !online && !req.Offline {
-		return r, ErrOffline
-	}
 	if req.Time.IsZero() {
 		req.Time = time.Now().Add(time.Duration(cfg.Offset) * time.Second)
 	}
@@ -101,17 +102,43 @@ func (m *Manager) recognize(id string, req store.Recognition, remote bool) (stor
 	if req.Picture != nil {
 		picture = *req.Picture
 	}
+	if picture {
+		r.Blob = p.Blob
+	}
+	if enabled(cfg, r.Kind) {
+		r.State = "pending"
+	}
+	return r, nil
+}
+
+func (m *Manager) recognize(id string, req store.Recognition, remote bool) (store.Record, error) {
+	s := m.get(id)
+	var cfg store.Config
+	online := false
+	if s != nil {
+		s.mu.RLock()
+		cfg, online = s.config, s.status.State == "online"
+		s.mu.RUnlock()
+	} else if req.Offline {
+		d, err := m.db.Device(id)
+		if err != nil {
+			return store.Record{}, err
+		}
+		cfg = d.Config
+	}
+	if !online && !req.Offline {
+		return store.Record{}, ErrOffline
+	}
+	r, err := m.prepare(id, cfg, req, online, remote)
+	if err != nil {
+		return r, err
+	}
 	if req.Pic != "" {
 		blob, err := m.db.PutPhoto(req.Pic)
 		if err != nil {
 			return r, err
 		}
 		r.Blob = blob
-	} else if picture {
-		r.Blob = p.Blob
-	}
-	if enabled(cfg, r.Kind) {
-		r.State = "pending"
 	}
 
 	if s != nil && !remote && (cfg.Reset > 0 || cfg.SnapReset > 0) {
@@ -150,27 +177,29 @@ func validAt(p store.Person, t time.Time) bool {
 }
 
 func (l *link) report(r store.Record, manual bool) (fields, error) {
+	pic, err := l.db.ReadPhoto(r.Blob)
+	if err != nil {
+		return nil, err
+	}
+	return reportPacket(r, l.name, text(r.ID), pic, manual), nil
+}
+
+func reportPacket(r store.Record, name, id, pic string, manual bool) fields {
 	info := fields{
-		"facesluiceId": l.id, "facesluiceName": l.name, "time": r.Time.Local().Format(deviceTime), "direction": r.Direction,
+		"facesluiceId": r.DeviceID, "facesluiceName": name, "time": r.Time.Local().Format(deviceTime), "direction": r.Direction,
 		"left": "158", "top": "426", "right": "672", "bottom": "946", "PushType": "0", "isNoMask": "0",
 	}
 	if manual {
 		info["PushType"] = "2"
 	}
-	if r.Blob != "" {
-		pic, err := l.db.ReadPhoto(r.Blob)
-		if err != nil {
-			return nil, err
-		}
-		if pic != "" {
-			info["pic"] = pic
-		}
+	if pic != "" {
+		info["pic"] = pic
 	}
 	if r.Kind == "snap" {
-		info["SnapID"] = text(r.ID)
-		return message("StrSnapPush", info), nil
+		info["SnapID"] = id
+		return message("StrSnapPush", info)
 	}
-	info["RecordID"] = text(r.ID)
+	info["RecordID"] = id
 	info["customId"] = r.CustomID
 	info["personId"] = text(r.PersonID)
 	info["personName"] = r.Name
@@ -188,7 +217,7 @@ func (l *link) report(r store.Record, manual bool) (fields, error) {
 	for _, key := range []string{"idCard", "cardNum2", "RFIDCard"} {
 		info[key] = text(r.Info[key])
 	}
-	return message("RecPush", info), nil
+	return message("RecPush", info)
 }
 
 func (l *link) unlock(req, info fields) fields {
