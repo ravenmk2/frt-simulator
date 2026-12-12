@@ -1,24 +1,61 @@
-// Program entry point: assembly and startup only, no business logic.
 package main
 
 import (
+	"context"
+	"flag"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+	_ "time/tzdata"
 
+	"github.com/gin-gonic/gin"
 	"github.com/ravenmk2/frt-simulator/internal/server"
 	"github.com/ravenmk2/frt-simulator/internal/store"
 )
 
-var version = "dev" // default when not injected; release builds inject via -ldflags "-X main.version="
+var version = "dev"
 
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
 func main() {
-	db, err := store.Open(store.DefaultDSN)
-	if err != nil {
+	addr := flag.String("addr", env("FRT_ADDR", ":8080"), "HTTP listen address")
+	root := flag.String("data", env("FRT_DATA", "data"), "persistent data directory")
+	flag.Parse()
+	if err := run(*addr, *root); err != nil {
 		log.Fatal(err)
 	}
+}
+func run(addr, root string) error {
+	gin.SetMode(gin.ReleaseMode)
+	db, err := store.Open(root)
+	if err != nil {
+		return err
+	}
 	defer db.Close()
-
-	handler := server.New(db)
-	log.Printf("listening on :8080 (version %s)", version)
-	log.Fatal(http.ListenAndServe(":8080", handler))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	handler, closeApp, err := server.New(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer closeApp()
+	httpd := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	result := make(chan error, 1)
+	go func() { result <- httpd.ListenAndServe() }()
+	log.Printf("frt-simulator %s listening on %s", version, addr)
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		deadline, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return httpd.Shutdown(deadline)
+	}
 }
