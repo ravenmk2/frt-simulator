@@ -63,6 +63,9 @@ test('initialize a private instance, create terminals and preview an offline eve
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     await shot('mobile')
     expect(errors).toEqual([])
+  } catch (error) {
+    console.error(errors)
+    throw error
   } finally {
     if (sim.exitCode === null && !sim.killed) {
       const exit = once(sim,'exit')
@@ -71,4 +74,5 @@ test('initialize a private instance, create terminals and preview an offline eve
     }
   }
 })
+
 

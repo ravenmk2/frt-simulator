@@ -49,3 +49,20 @@ jobs:
       - run: go vet ./...
 
       - run: go test ./...
+
+      - name: Console unit tests
+        if: runner.os == 'Linux'
+        run: npm test --prefix web
+
+      - name: Verify MQTT and embedded web console
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export FRT_BIN="$RUNNER_TEMP/frt-simulator"
+          go build -o "$FRT_BIN" ./cmd/frt-simulator
+          (cd tools/lab && go test ./... && go run . -sim "$FRT_BIN" -check)
+          cd tools/e2e
+          npm ci
+          npx playwright install --with-deps chromium --only-shell
+          npm test
