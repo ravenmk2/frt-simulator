@@ -1,5 +1,5 @@
 // driver_nocgo.go
-//go:build !cgo
+//go:build !cgo || windows
 
 package store
 
