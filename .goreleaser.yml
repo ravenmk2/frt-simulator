@@ -45,7 +45,7 @@ dockers:
   - id: frt-simulator-amd64
     goarch: amd64
     use: buildx
-    dockerfile: Dockerfile
+    dockerfile: Dockerfile.release
     image_templates:
       - ghcr.io/ravenmk2/frt-simulator:{{ .Version }}-amd64
     build_flag_templates:
@@ -54,7 +54,7 @@ dockers:
   - id: frt-simulator-arm64
     goarch: arm64
     use: buildx
-    dockerfile: Dockerfile
+    dockerfile: Dockerfile.release
     image_templates:
       - ghcr.io/ravenmk2/frt-simulator:{{ .Version }}-arm64
     build_flag_templates:
@@ -70,4 +70,3 @@ docker_manifests:
     image_templates:
       - ghcr.io/ravenmk2/frt-simulator:{{ .Version }}-amd64
       - ghcr.io/ravenmk2/frt-simulator:{{ .Version }}-arm64
-

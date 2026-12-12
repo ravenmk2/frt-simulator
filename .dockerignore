@@ -1,0 +1,12 @@
+**
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!web/
+!web/**
+web/dist/
+web/node_modules/
+!go.mod
+!go.sum
+!frt-simulator
