@@ -129,6 +129,7 @@ func TestPeopleAndBatch(t *testing.T) {
 
 func TestDeviceConfiguration(t *testing.T) {
 	l := testLink(t)
+	check(t, l.handle(command("UpDoorconfig", fields{"OpendoorWay": 3})), "462")
 	check(t, l.handle(command("SetSysTime", fields{"SysTime": "2025-01-02T03:04:05"})), "200")
 	read := check(t, l.handle(command("GetSysTime", fields{})), nil)
 	if !strings.HasPrefix(text(read["SysTime"]), "2025-01-02 03:04:") {
@@ -142,6 +143,9 @@ func TestDeviceConfiguration(t *testing.T) {
 		t.Fatal(info)
 	}
 	check(t, l.handle(command("Unlock", fields{})), "462")
+	check(t, l.handle(command("UpDoorconfig", fields{"OpendoorWay": 3})), "200")
+	check(t, l.handle(command("UpMQTTconfig", fields{"RecordUploadType": 0})), "462")
+	check(t, l.handle(command("UpMQTTconfig", fields{"ResumefromBreakpoint": 0})), "462")
 	check(t, l.handle(command("UpDoorconfig", fields{"OpendoorWay": 2, "VerifyMode": "25", "FaceThreshold": 90})), "200")
 	check(t, l.handle(command("Unlock", fields{"openDoor": 1})), "200")
 	d, err := l.db.Device(l.id)
@@ -187,9 +191,22 @@ func TestOfflineRecognition(t *testing.T) {
 	if err != nil || r.Kind != "snap" || r.CustomID != "" {
 		t.Fatal(r, err)
 	}
-	check(t, l.handle(command("ManualPushRecords", fields{"TimeS": "2001-01-01T00:00:00", "TimeE": "2099-01-01T00:00:00"})), "200")
+	window := fields{"TimeS": "2001-01-01T00:00:00", "TimeE": "2099-01-01T00:00:00"}
+	check(t, l.handle(command("ManualPushSnaps", window)), "466")
+	check(t, l.handle(command("ManualPushRecords", window)), "466")
+	first, err := l.db.FirstPending(l.id, "rec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.db.MarkAck(l.id, "rec", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	match := check(t, l.handle(command("ManualPushRecords", window)), "200")
+	if match["RecordNum"] != "1" {
+		t.Fatal("manual replay included pending records", match)
+	}
 	d, err := l.next("rec")
-	if err != nil || !d.manual || d.realtime {
+	if err != nil || !d.manual || d.realtime || d.record.ID != first.ID {
 		t.Fatal(d, err)
 	}
 	start, err := localTime("2025-01-01T6:00:00")

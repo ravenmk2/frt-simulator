@@ -176,12 +176,17 @@ func validAt(p store.Person, t time.Time) bool {
 	return (e1 != nil || !t.Before(start)) && (e2 != nil || t.Before(end.Add(time.Second)))
 }
 
-func (l *link) report(r store.Record, manual bool) (fields, error) {
+func (l *link) report(r store.Record, manual bool) fields {
 	pic, err := l.db.ReadPhoto(r.Blob)
 	if err != nil {
-		return nil, err
+		// A missing optional photo must not turn the first pending row into
+		// a permanent reconnect loop. Never expose the filesystem error.
+		pic = ""
+		l.trace("event", l.base, message("PhotoUnavailable", fields{
+			"kind": r.Kind, "id": text(r.ID), "detail": "记录照片读取失败，已省略图片",
+		}), 0)
 	}
-	return reportPacket(r, l.name, text(r.ID), pic, manual), nil
+	return reportPacket(r, l.name, text(r.ID), pic, manual)
 }
 
 func reportPacket(r store.Record, name, id, pic string, manual bool) fields {

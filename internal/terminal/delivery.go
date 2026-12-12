@@ -157,18 +157,15 @@ func (l *link) drain(timer *time.Timer) error {
 			if !d.manual && !d.realtime && c.Resume {
 				l.catchingUp = true
 			}
-			msg, err := l.report(d.record, d.manual)
-			if err != nil {
-				return err
-			}
+			msg := l.report(d.record, d.manual)
 			topic := l.base + "/Rec"
 			if kind == "snap" {
 				topic = l.base + "/Snap"
 			}
-			if err = l.publish(topic, msg); err != nil {
+			if err := l.publish(topic, msg); err != nil {
 				return err
 			}
-			if err = l.db.MarkSent(d.record.ID, c.Resume); err != nil {
+			if err := l.db.MarkSent(d.record.ID, c.Resume); err != nil {
 				return err
 			}
 			if !c.Resume {

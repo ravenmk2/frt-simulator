@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -218,4 +219,77 @@ func TestSession(t *testing.T) {
 		t.Fatal("did not stop")
 	}
 	p.receive(d.Config.OnlineTopic, "Offline")
+}
+
+func TestMissingPhotoAndOverlappingManualReplay(t *testing.T) {
+	m, d := fixture(t)
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	d.Config.Broker = "tcp://" + ln.Addr().String()
+	d.Config.Resume, d.Config.DoorMode = true, 3
+	if err = m.db.UpdateConfig(d.ID, d.Config); err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.db.UpsertPerson(d.ID, store.Person{CustomID: "probe", Name: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.Recognize(d.ID, store.Recognition{CustomID: "probe", Offline: true, Pic: photo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate restoring a partial backup in the isolated test directory.
+	path, err := m.db.BlobPath(first.Blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	m.Sync(d)
+	p := accept(t, ln, d)
+	p.command("Online-Ack", fields{"facesluiceId": d.ID, "result": "ok"})
+	msg := p.receive(p.base+"/Rec", "RecPush")["info"].(fields)
+	if _, present := msg["pic"]; present || msg["RecordID"] != text(first.ID) {
+		t.Fatal("missing photo should only omit pic")
+	}
+
+	// While A awaits acknowledgement, B has not yet had its first send.
+	// Neither should be eligible for a manual replay.
+	second, err := m.Recognize(d.ID, store.Recognition{CustomID: "probe", Status: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.command("ManualPushRecords", fields{"TimeS": "2000-01-01T00:00:00", "TimeE": "2099-01-01T00:00:00"})
+	check(t, p.receive(p.base+"/Ack", "ManualPushRecords-Ack"), "466")
+	p.command("PushAck", fields{"PushAckType": 2, "SnapOrRecordID": first.ID})
+	check(t, p.receive(p.base+"/Ack", "PushAck-Ack"), "200")
+	msg = p.receive(p.base+"/Rec", "RecPush")["info"].(fields)
+	if msg["RecordID"] != text(second.ID) || msg["PushType"] != "0" || msg["Sendintime"] != float64(1) || msg["VerifyStatus"] != "22" {
+		t.Fatal("lost live verification")
+	}
+	p.command("PushAck", fields{"PushAckType": 2, "SnapOrRecordID": second.ID, "openDoor": 1})
+	check(t, p.receive(p.base+"/Ack", "PushAck-Ack"), "200")
+	messages, _ := m.db.Messages(0, d.ID)
+	var warning, door bool
+	for _, e := range messages {
+		if e.Direction != "event" {
+			continue
+		}
+		switch e.Operator {
+		case "PhotoUnavailable":
+			warning = true
+			if strings.Contains(e.Payload, first.Blob) || strings.Contains(e.Payload, "private") || strings.Contains(e.Payload, "probe") || strings.Contains(e.Payload, "sha256") {
+				t.Fatal("sensitive data in warning")
+			}
+		case "Door":
+			door = true
+		}
+	}
+	if !warning || !door || !m.Online(d.ID) {
+		t.Fatal("missing warning or live verification event")
+	}
 }
