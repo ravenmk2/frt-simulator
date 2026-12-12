@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 func Defaults() Config {
@@ -16,6 +17,14 @@ func Defaults() Config {
 var DeviceID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
 func (c Config) Validate() error {
+	if c.DoorMode == 3 && (!c.Resume || c.Upload == 0) {
+		return errors.New("平台核验模式需要开启断点续传和记录上传")
+	}
+	if c.BeginTime != "" {
+		if _, err := c.ReplayStart(); err != nil {
+			return errors.New("补报起始时间请使用 YYYY-MM-DD HH:mm:ss")
+		}
+	}
 	u, e := url.Parse(c.Broker)
 	if e != nil || (u.Scheme != "tcp" && u.Scheme != "ssl" && u.Scheme != "tls") || u.User != nil || u.Hostname() == "" || u.Port() == "" || u.RawQuery != "" || u.Path != "" || u.Fragment != "" {
 		return errors.New("连接地址应为 tcp://主机:端口 或 ssl://主机:端口")
@@ -37,6 +46,10 @@ func (c Config) Validate() error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+func (c Config) ReplayStart() (time.Time, error) {
+	return time.ParseInLocation(time.DateTime, strings.Replace(c.BeginTime, "T", " ", 1), time.Local)
 }
 
 const deviceFields = "SELECT id,name,coalesce(group_id,''),coalesce(template_id,''),config,enabled,persons FROM devices"

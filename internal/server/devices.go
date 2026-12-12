@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -152,6 +153,45 @@ func mergeConfig(cfg *store.Config, raw json.RawMessage) error {
 	}
 	return cfg.Validate()
 }
+
+// Two devices listening on the same concrete topic can inadvertently process
+// one another's commands, including a bulk delete without a facesluiceId.
+func checkTopics(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,json_extract(config,'$.broker'),json_extract(config,'$.topic') FROM devices WHERE enabled=1`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[[2]string]string{}
+	for rows.Next() {
+		var id, broker, topic string
+		if err = rows.Scan(&id, &broker, &topic); err != nil {
+			return err
+		}
+		broker = strings.Replace(strings.ToLower(broker), "tls://", "ssl://", 1)
+		key := [2]string{broker, strings.ReplaceAll(topic, "{ID}", id)}
+		if first, ok := seen[key]; ok {
+			return fmt.Errorf("设备 %s 和 %s 的下行主题重复，请在主题中使用 {ID}", first, id)
+		}
+		seen[key] = id
+	}
+	return rows.Err()
+}
+
+func applyReplayStart(tx *sql.Tx, d store.Device, old store.Config) error {
+	cfg := d.Config
+	if !cfg.Resume || cfg.BeginTime == "" || (cfg.BeginTime == old.BeginTime && old.Resume) {
+		return nil
+	}
+	t, err := cfg.ReplayStart()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE records SET state='pending'
+		WHERE device=? AND stamp>=? AND ((kind='rec' AND ?) OR (kind='snap' AND ?))`, d.ID, t.UnixMilli(), cfg.Upload != 0, cfg.Stranger)
+	return err
+}
+
 func (a *app) saveDevices(c *gin.Context) {
 	var req struct {
 		Devices []struct {
@@ -193,6 +233,7 @@ func (a *app) saveDevices(c *gin.Context) {
 					return e
 				}
 			}
+			old := d.Config
 			if v.TemplateID != "" && v.TemplateID != d.TemplateID {
 				if e := templateConfig(tx, v.TemplateID, &d.Config); e != nil {
 					return e
@@ -210,9 +251,14 @@ func (a *app) saveDevices(c *gin.Context) {
 			if e := store.PutDevice(tx, d, req.Update); e != nil {
 				return e
 			}
+			if req.Update {
+				if e := applyReplayStart(tx, d, old); e != nil {
+					return e
+				}
+			}
 			changed = append(changed, d)
 		}
-		return nil
+		return checkTopics(tx)
 	})
 	c.Set("target", target(ids))
 	if e == nil {
@@ -264,6 +310,7 @@ func (a *app) deviceAction(c *gin.Context) {
 				case "stop":
 					d.Enabled = false
 				case "configure":
+					old := d.Config
 					if req.TemplateID != "" {
 						d.TemplateID = req.TemplateID
 						if e = templateConfig(tx, d.TemplateID, &d.Config); e != nil {
@@ -271,6 +318,9 @@ func (a *app) deviceAction(c *gin.Context) {
 						}
 					}
 					if e = mergeConfig(&d.Config, req.Config); e != nil {
+						return e
+					}
+					if e = applyReplayStart(tx, d, old); e != nil {
 						return e
 					}
 				}
@@ -281,6 +331,9 @@ func (a *app) deviceAction(c *gin.Context) {
 				return errors.New("未知设备操作")
 			}
 			changed = append(changed, d)
+		}
+		if req.Action == "configure" || req.Action == "start" {
+			return checkTopics(tx)
 		}
 		return nil
 	})

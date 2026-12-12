@@ -158,3 +158,32 @@ func TestAuthenticatedEvents(t *testing.T) {
 		t.Fatal("stream survived logout")
 	}
 }
+
+func TestSharedTopicAndReplayStart(t *testing.T) {
+	api, db := newTest(t)
+	api.call("setup", setupBody, 200)
+	api.call("devices", `{"devices":[{"id":"a","config":{"topic":"inbox"}},{"id":"b","config":{"topic":"inbox"}}]}`, 200)
+	api.call("devices/action", `{"ids":["a","b"],"action":"start"}`, 400)
+	a, _ := db.Device("a")
+	if a.Enabled {
+		t.Fatal("conflicting device was enabled")
+	}
+	api.call("devices/action", `{"ids":["a"],"action":"configure","config":{"doorMode":3}}`, 400)
+	api.call("devices/action", `{"ids":["a"],"action":"configure","config":{"beginTime":"bad"}}`, 400)
+	api.call("people", `{"ids":["a"],"people":[{"name":"bad","customId":"not,valid"}]}`, 400)
+	for _, stamp := range []int64{10, 20} {
+		if _, err := db.SaveRecord(store.Record{DeviceID: "a", Kind: "rec", State: "acked", Time: time.Unix(stamp, 0)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := `{"ids":["a"],"action":"configure","config":{"resume":true,"beginTime":"` + time.Unix(15, 0).Local().Format(time.DateTime) + `"}}`
+	api.call("devices/action", body, 200)
+	pending, e := db.FirstPending("a", "rec")
+	if e != nil || pending.ID != 2 {
+		t.Fatal("incorrect automatic recovery boundary", pending, e)
+	}
+	_, n, e := db.RecordsByTime("a", "rec", time.Unix(0, 0), time.Unix(25, 0), 0, 10)
+	if e != nil || n != 1 {
+		t.Fatal("manual replay must exclude pending", n, e)
+	}
+}

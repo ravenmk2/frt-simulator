@@ -79,8 +79,11 @@ func (s *Store) SearchPersons(device, q, from, to string, offset, limit int) ([]
 	return people, total, rows.Err()
 }
 func (s *Store) PreparePerson(p Person) (Person, error) {
-	if strings.TrimSpace(p.CustomID) == "" || len(p.CustomID) > 256 || len(p.Name) > 256 {
-		return p, ErrInvalid
+	if strings.TrimSpace(p.CustomID) == "" || len(p.CustomID) > 48 || strings.ContainsAny(p.CustomID, ",\r\n") {
+		return p, errors.New("人员编号须为 1 至 48 字节且不含逗号或换行")
+	}
+	if len(p.Name) > 256 {
+		return p, errors.New("姓名不能超过 256 字节")
 	}
 	if p.Pic != "" || p.PicURI != "" {
 		b, e := readImage(p.Pic, p.PicURI)

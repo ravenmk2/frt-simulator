@@ -48,7 +48,7 @@ func (a *app) savePeople(c *gin.Context) {
 	list := []store.Person{}
 	switch c.FullPath() {
 	case "/api/people/generate":
-		if req.Count < 1 || req.Count > 100000 || len(req.Prefix) > 128 {
+		if req.Count < 1 || req.Count > 100000 || len(req.Prefix) > 42 || strings.ContainsAny(req.Prefix, ",\r\n") {
 			fail(c, store.ErrInvalid)
 			return
 		}

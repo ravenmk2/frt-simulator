@@ -82,7 +82,7 @@ func (s *Store) QueueRecordsFrom(device, kind string, from time.Time) error {
 	return err
 }
 func (s *Store) RecordsByTime(device, kind string, from, to time.Time, offset, limit int) ([]Record, int, error) {
-	return s.recordPage(" WHERE device=? AND kind=? AND stamp BETWEEN ? AND ?", []any{device, kind, from.UnixMilli(), to.UnixMilli() + 999}, "id", offset, limit)
+	return s.recordPage(" WHERE device=? AND kind=? AND state<>'pending' AND stamp BETWEEN ? AND ?", []any{device, kind, from.UnixMilli(), to.UnixMilli() + 999}, "id", offset, limit)
 }
 func (s *Store) Records(device, q string, offset, limit int) ([]Record, int, error) {
 	cond := " WHERE 1=1"
