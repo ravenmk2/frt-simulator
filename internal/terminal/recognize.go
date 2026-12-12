@@ -156,7 +156,7 @@ func (m *Manager) recognize(id string, req store.Recognition, remote bool) (stor
 	}
 	// Wake only after the transaction commits. The queue contains no photos
 	// or record copies; reconnect and process restart use the same outbox.
-	saved, err := m.db.SaveRecord(r)
+	saved, err := m.db.CommitRecord(r, req.Progress)
 	if err == nil && saved.State == "pending" {
 		if active := m.get(id); active != nil {
 			signal(active.wake)

@@ -65,14 +65,21 @@ type Person struct {
 }
 
 type Recognition struct {
-	CustomID   string    `json:"customId"`
-	Status     int       `json:"status"`
-	Similarity float64   `json:"similarity"`
-	Direction  string    `json:"direction"`
-	Time       time.Time `json:"time"`
-	Picture    *bool     `json:"picture"`
-	Pic        string    `json:"pic,omitempty"`
-	Offline    bool      `json:"offline"`
+	Progress   *TaskProgress `json:"-"`
+	CustomID   string        `json:"customId"`
+	Status     int           `json:"status"`
+	Similarity float64       `json:"similarity"`
+	Direction  string        `json:"direction"`
+	Time       time.Time     `json:"time"`
+	Picture    *bool         `json:"picture"`
+	Pic        string        `json:"pic,omitempty"`
+	Offline    bool          `json:"offline"`
+}
+
+// TaskProgress is internal-only. A task's next position commits with its event.
+type TaskProgress struct {
+	ID   int64
+	Data string
 }
 
 type Record struct {

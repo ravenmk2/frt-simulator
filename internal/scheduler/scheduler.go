@@ -203,7 +203,7 @@ func (s *Scheduler) load(id int64) (Task, error) {
 	return t, err
 }
 func (s *Scheduler) Action(ids []int64, action string) error {
-	if action != "pause" && action != "stop" && action != "start" && action != "delete" {
+	if len(ids) == 0 || (action != "pause" && action != "stop" && action != "start" && action != "delete") {
 		return store.ErrInvalid
 	}
 	s.mu.Lock()
@@ -211,36 +211,86 @@ func (s *Scheduler) Action(ids []int64, action string) error {
 	if s.closed {
 		return context.Canceled
 	}
+
+	// Stop all affected workers before acquiring the write connection. A worker
+	// may itself be committing its final event, so waiting inside Write deadlocks.
+	selected := map[int64]bool{}
 	for _, id := range ids {
-		s.cancel(id)
-		if action == "delete" {
-			if _, e := s.db.Exec("DELETE FROM tasks WHERE id=?", id); e != nil {
+		if !selected[id] {
+			s.cancel(id)
+			selected[id] = true
+		}
+	}
+	var launch []Task
+	err := s.db.Write(func(tx *sql.Tx) error {
+		for id := range selected {
+			var data string
+			if e := tx.QueryRow("SELECT data FROM tasks WHERE id=?", id).Scan(&data); e != nil {
 				return e
 			}
-			continue
+			if action == "delete" {
+				if _, e := tx.Exec("DELETE FROM tasks WHERE id=?", id); e != nil {
+					return e
+				}
+				continue
+			}
+			var t Task
+			if e := json.Unmarshal([]byte(data), &t); e != nil {
+				return e
+			}
+			t.ID = id
+			switch action {
+			case "pause":
+				if t.State != "running" {
+					continue
+				}
+				t.State = "paused"
+			case "stop":
+				if t.State != "running" && t.State != "paused" {
+					continue
+				}
+				t.State = "stopped"
+			case "start":
+				if t.State == "done" || t.State == "stopped" {
+					t.Count = 0
+					t.Failed = 0
+					t.Error = ""
+				}
+				t.State = "running"
+				launch = append(launch, t)
+			}
+			if _, e := tx.Exec("UPDATE tasks SET data=? WHERE id=?", store.JSON(t), id); e != nil {
+				return e
+			}
 		}
-		t, e := s.load(id)
-		if e != nil {
-			return e
+		return nil
+	})
+	if err != nil {
+		for id := range selected {
+			if t, e := s.load(id); e == nil && t.State == "running" {
+				s.launch(t)
+			}
 		}
-		if action == "start" && (t.State == "done" || t.State == "stopped") {
-			t.Count = 0
-			t.Failed = 0
-			t.Error = ""
-		}
-		t.State = map[string]string{"start": "running", "pause": "paused", "stop": "stopped"}[action]
-		if e := s.persist(t); e != nil {
-			return e
-		}
-		if t.State == "running" {
-			s.launch(t)
-		}
+		return err
+	}
+	for _, t := range launch {
+		s.launch(t)
 	}
 	return nil
 }
-func (s *Scheduler) persist(t Task) error {
-	_, e := s.db.Exec("UPDATE tasks SET data=? WHERE id=?", store.JSON(t), t.ID)
-	return e
+
+// A transient write failure must not leave a running task with no worker.
+func (s *Scheduler) persistUntilSaved(ctx context.Context, t Task) bool {
+	for {
+		if _, err := s.db.Exec("UPDATE tasks SET data=? WHERE id=?", store.JSON(t), t.ID); err == nil {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
 }
 func (s *Scheduler) cancel(id int64) {
 	if w := s.jobs[id]; w != nil {
@@ -300,7 +350,7 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 		now := time.Now()
 		if t.End != nil && !now.Before(*t.End) || t.Limit > 0 && t.Count >= t.Limit {
 			t.State = "done"
-			_ = s.persist(t)
+			s.persistUntilSaved(ctx, t)
 			return
 		}
 		wait = time.Second
@@ -317,14 +367,14 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 			if err != nil || len(people) == 0 {
 				if t.Error != "人员库为空" {
 					t.Error = "人员库为空"
-					_ = s.persist(t)
+					s.persistUntilSaved(ctx, t)
 				}
 				continue
 			}
 			refresh = now.Add(30 * time.Second)
 			if t.Once && t.Count >= len(people) {
 				t.State = "done"
-				_ = s.persist(t)
+				s.persistUntilSaved(ctx, t)
 				return
 			}
 			cursor = t.Count % len(people)
@@ -342,13 +392,8 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 		if rand.IntN(100) >= t.Success {
 			status = 2
 		}
-		_, err := s.terminal.Recognize(t.DeviceID, store.Recognition{CustomID: people[idx], Picture: &pic, Status: status, Direction: t.Direction, Offline: t.Offline})
-		if err != nil {
-			t.Error = err.Error()
-			t.Failed++
-		} else {
-			t.Error = ""
-		}
+		person := people[idx]
+		t.Error = ""
 		t.Count++
 		cursor++
 		if cursor >= len(people) && (t.Mode != "random" || t.Once) {
@@ -360,7 +405,18 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 		if t.Limit > 0 && t.Count >= t.Limit {
 			t.State = "done"
 		}
-		if s.persist(t) != nil || t.State == "done" {
+		_, err := s.terminal.Recognize(t.DeviceID, store.Recognition{
+			CustomID: person, Picture: &pic, Status: status, Direction: t.Direction, Offline: t.Offline,
+			Progress: &store.TaskProgress{ID: t.ID, Data: store.JSON(t)},
+		})
+		if err != nil {
+			t.Error = err.Error()
+			t.Failed++
+			if !s.persistUntilSaved(ctx, t) {
+				return
+			}
+		}
+		if t.State == "done" {
 			return
 		}
 		wait = time.Duration(t.MinMs+rand.IntN(t.MaxMs-t.MinMs+1)) * time.Millisecond

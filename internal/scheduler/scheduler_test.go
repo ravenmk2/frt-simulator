@@ -11,6 +11,7 @@ import (
 )
 
 type recorder struct {
+	db     *store.Store
 	mu     sync.Mutex
 	events []store.Recognition
 }
@@ -20,7 +21,7 @@ func (r *recorder) Recognize(_ string, req store.Recognition) (store.Record, err
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, req)
-	return store.Record{}, nil
+	return r.db.CommitRecord(store.Record{DeviceID: "d", Kind: "rec", CustomID: req.CustomID, State: "pending"}, req.Progress)
 }
 func (r *recorder) snapshot() []string {
 	r.mu.Lock()
@@ -42,7 +43,7 @@ func setup(t *testing.T) (*Scheduler, *recorder) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rec := new(recorder)
+	rec := &recorder{db: db}
 	s, err := New(db, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -128,5 +129,37 @@ func TestBoundaries(t *testing.T) {
 	wait(t, func() bool { jobs, _ := s.List(); return jobs[0].State == "done" })
 	if len(r.snapshot()) != 1 {
 		t.Fatal(r.snapshot())
+	}
+}
+
+func TestBatchRollbackAndProgressCommit(t *testing.T) {
+	s, _ := setup(t)
+	task := Task{Mode: "sequence", MinMs: 100, MaxMs: 100}
+	if err := s.Create([]string{"d"}, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Action([]int64{1, 999}, "pause"); err == nil {
+		t.Fatal("missing task accepted")
+	}
+	jobs, e := s.List()
+	if e != nil || len(jobs) != 1 || jobs[0].State != "running" || s.jobs[1] == nil {
+		t.Fatal("batch was partially applied", jobs, e)
+	}
+	_, e = s.db.CommitRecord(store.Record{DeviceID: "d", Kind: "rec", State: "pending"}, &store.TaskProgress{ID: 999, Data: "{}"})
+	if e == nil {
+		t.Fatal("task checkpoint should fail")
+	}
+	if _, n, e := s.db.Records("", "", 0, 5); n != 0 || e != nil {
+		t.Fatal("orphaned event", n, e)
+	}
+	if e = s.Action([]int64{1}, "stop"); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Action([]int64{1}, "pause"); e != nil {
+		t.Fatal(e)
+	}
+	jobs, e = s.List()
+	if e != nil || jobs[0].State != "stopped" {
+		t.Fatal("pause revived a stopped task", jobs, e)
 	}
 }

@@ -8,6 +8,10 @@ import (
 )
 
 func (s *Store) SaveRecord(r Record) (Record, error) {
+	return s.CommitRecord(r, nil)
+}
+
+func (s *Store) CommitRecord(r Record, progress *TaskProgress) (Record, error) {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -22,11 +26,27 @@ func (s *Store) SaveRecord(r Record) (Record, error) {
 			return r, e
 		}
 	}
-	res, err := s.Exec("INSERT INTO records(device,kind,custom,name,blob,stamp,state,data) VALUES(?,?,?,?,?,?,?,?)", r.DeviceID, r.Kind, r.CustomID, r.Name, r.Blob, r.Time.UnixMilli(), r.State, JSON(r))
+	err := s.Write(func(tx *sql.Tx) error {
+		res, err := tx.Exec("INSERT INTO records(device,kind,custom,name,blob,stamp,state,data) VALUES(?,?,?,?,?,?,?,?)", r.DeviceID, r.Kind, r.CustomID, r.Name, r.Blob, r.Time.UnixMilli(), r.State, JSON(r))
+		if err != nil {
+			return err
+		}
+		r.ID, err = res.LastInsertId()
+		if err != nil || progress == nil {
+			return err
+		}
+		res, err = tx.Exec("UPDATE tasks SET data=? WHERE id=? AND device=?", progress.Data, progress.ID, r.DeviceID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
 	if err != nil {
 		return r, err
 	}
-	r.ID, err = res.LastInsertId()
 	s.logMu.Lock()
 	s.recognized++
 	s.logMu.Unlock()
