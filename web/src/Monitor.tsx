@@ -123,7 +123,7 @@ function Metric({
   icon,
   color,
 }: {
-  title: string
+  title: ReactNode
   value: ReactNode
   extra: ReactNode
   icon: ReactNode
@@ -191,11 +191,15 @@ export function Dashboard({
           extra={'每秒新增　' + fmt(s?.rate)}
         />
         <Metric
-          title="待上报记录"
+          title={
+            <Tooltip title="包括尚未发送、等待业务确认或等待重试的记录。">
+              <span>待发送 / 待确认</span>
+            </Tooltip>
+          }
           color="orange"
           icon={<Clock3 />}
           value={fmt(s?.pending)}
-          extra={'回执延迟　' + fmt(s?.latencyMs) + ' ms'}
+          extra={'平均回执延迟　' + fmt(s?.latencyMs) + ' ms'}
         />
       </div>
       <div className="overview-grid">
@@ -248,12 +252,18 @@ export function Dashboard({
           [<Database />, '数据库', bytes(s?.dbSize)],
           [<Layers />, '协程数', fmt(s?.goroutines)],
           [<Zap />, '网络流量', bytes(s?.bytes) + '/s'],
-          [<Gauge />, '成功率', fmt(s?.success) + '%'],
+          [<Gauge />, '上报完成率', fmt(s?.success) + '%'],
         ].map(([icon, label, value]) => (
           <div key={String(label)}>
             <small>
               {icon}
-              {label}
+              {label === '上报完成率' ? (
+                <Tooltip title="最近 1000 条记录中，已发送或已确认的占比。仅本地记录不参与计算。">
+                  <span>{label}</span>
+                </Tooltip>
+              ) : (
+                label
+              )}
             </small>
             <b>{value}</b>
           </div>

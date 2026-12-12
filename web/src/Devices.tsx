@@ -237,6 +237,9 @@ function PartialEditor({ ids, done, close }: { ids: string[]; done: () => void; 
       <Form.Item name="keys" label="选择配置项" rules={required}>
         <Select mode="multiple" options={options(fields)} />
       </Form.Item>
+      {(keys.includes('resume') || keys.includes('upload')) && (
+        <p>使用平台核验的设备必须同时启用断点续传和记录上传。</p>
+      )}
       {keys.map((key) => {
         const props = { name: ['config', key], label: fields[key] }
         const choices: { value: string | number; label: string }[] | null =

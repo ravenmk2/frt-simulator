@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { App as AntApp, ConfigProvider } from 'antd'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createRef } from 'react'
+import { App as AntApp, ConfigProvider, Form, type FormInstance } from 'antd'
 import { Login } from './auth'
-import { RecognitionForm, recognitionBody } from './Records'
+import { ConfigForm } from './Library'
+import { DeliveryState, RecognitionForm, recognitionBody } from './Records'
 import { Workspace } from './ui'
 import Tasks from './Tasks'
 import type { Device, Person, Task, User } from './api'
@@ -62,6 +64,35 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+it.each([
+  ['pending', 0, '待发送'],
+  ['pending', 2, '待确认'],
+  ['sent', 1, '已发送'],
+  ['acked', 1, '已确认'],
+  ['local', 0, '仅本地'],
+] as const)('displays %s after %i publish attempts', (state, attempts, label) => {
+  render(<DeliveryState state={state} attempts={attempts} />)
+  expect(screen.getByText(label)).toBeTruthy()
+})
+
+it('requires upload and business acknowledgements for platform verification', async () => {
+  const form = createRef<FormInstance>()
+  render(
+    <Form ref={form} initialValues={{ config: { doorMode: 3, upload: 1, resume: false } }}>
+      <ConfigForm />
+    </Form>,
+  )
+  expect(await screen.findByText(/平台核验需要开启断点续传/)).toBeTruthy()
+  const validate = () => form.current!.validateFields([['config', 'doorMode']])
+  await act(async () => {
+    await expect(validate()).rejects.toBeTruthy()
+    form.current!.setFieldsValue({ config: { resume: true, upload: 0 } })
+    await expect(validate()).rejects.toBeTruthy()
+    form.current!.setFieldValue(['config', 'upload'], 2)
+    await expect(validate()).resolves.toMatchObject({ config: { doorMode: 3 } })
+  })
 })
 
 it('creates the first administrator with JSON credentials and handles the session response', async () => {

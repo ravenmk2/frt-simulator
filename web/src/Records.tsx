@@ -12,6 +12,7 @@ import {
   Space,
   Switch,
   Table,
+  Tooltip,
   Typography,
 } from 'antd'
 import { FileJson, ScanFace } from 'lucide-react'
@@ -223,6 +224,25 @@ export function RecognitionForm({
   )
 }
 
+const delivery = {
+  queued: ['待发送', '记录尚未发送，将在设备上线且启用上传时发送。'],
+  pending: ['待确认', '记录已尝试发送，正在等待业务确认或重新发送。'],
+  sent: ['已发送', '发送时未启用断点续传，无需等待业务确认。'],
+  acked: ['已确认', '平台已返回业务确认。'],
+  local: ['仅本地', '生成记录时未启用该类型的上传。'],
+}
+export function DeliveryState({ state, attempts }: Pick<Recognition, 'state' | 'attempts'>) {
+  const key = state === 'pending' && !attempts ? 'queued' : state
+  const [label, hint] = delivery[key as keyof typeof delivery] ?? [state, '']
+  return (
+    <Tooltip title={hint}>
+      <span>
+        <State value={state} labels={{ [state]: label }} />
+      </span>
+    </Tooltip>
+  )
+}
+
 export default function Records({ initialDevice }: { initialDevice?: string }) {
   const { devices, active } = useWorkspace()
   const [deviceId, set] = useState(initialDevice)
@@ -313,7 +333,11 @@ export default function Records({ initialDevice }: { initialDevice?: string }) {
               render: (_, r) => <State value={String(r.status)} labels={{ ...statuses, 3: '抓拍' }} />,
             },
             { title: '相似度', width: 92, render: (_, r) => (r.kind === 'snap' ? '—' : fmt(r.similarity, 2)) },
-            { title: '状态', width: 108, render: (_, r) => <State value={r.state} /> },
+            {
+              title: '上报状态',
+              width: 108,
+              render: (_, r) => <DeliveryState state={r.state} attempts={r.attempts} />,
+            },
             { title: '尝试次数', width: 93, dataIndex: 'attempts' },
             { title: '回执延迟', width: 101, render: (_, r) => (r.state === 'acked' ? r.latencyMs + ' ms' : '—') },
             {
@@ -324,7 +348,7 @@ export default function Records({ initialDevice }: { initialDevice?: string }) {
                 <Button
                   type="link"
                   size="small"
-                  disabled={busy || !online.has(r.deviceId)}
+                  disabled={busy || !online.has(r.deviceId) || r.state === 'pending'}
                   onClick={() =>
                     run('records/replay', { deviceId: r.deviceId, id: r.id }, '重新上报记录 #' + r.id + '？')
                   }

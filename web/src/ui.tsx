@@ -54,14 +54,7 @@ export const deviceStates = {
   stopped: '离线',
 }
 export const taskStates = { running: '运行中', paused: '已暂停', done: '已完成', stopped: '已停止' }
-const recordStates = { pending: '待上报', sent: '待回执', acked: '已确认', local: '仅本地' }
-export function State({
-  value,
-  labels = { ...deviceStates, ...recordStates },
-}: {
-  value: string
-  labels?: Record<string, string>
-}) {
+export function State({ value, labels = deviceStates }: { value: string; labels?: Record<string, string> }) {
   return <span className={'state s-' + value}>{labels[value] ?? value}</span>
 }
 export function Heading({

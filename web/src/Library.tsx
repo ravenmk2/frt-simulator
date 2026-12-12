@@ -17,6 +17,9 @@ import {
 } from './ui'
 
 export function ConfigForm() {
+  const form = Form.useFormInstance()
+  const verification = Form.useWatch(['config', 'doorMode'], form) === 3
+  const needsVerification = '平台核验需要开启断点续传，并将记录上传设为带图或不带图。'
   const seconds = (field: keyof Config, label: string) => (
     <NumberField name={['config', field]} label={label + '（秒）'} min={1} max={65535} />
   )
@@ -37,7 +40,12 @@ export function ConfigForm() {
         >
           <Input.Password autoComplete="new-password" placeholder="更换 Broker 时请重新填写" />
         </Form.Item>
-        <Form.Item name={['config', 'topic']} label="设备主题" tooltip="{ID} 将替换为设备 ID" rules={required}>
+        <Form.Item
+          name={['config', 'topic']}
+          label="设备主题"
+          tooltip="同一 Broker 的下行主题不能重复。批量创建时，使用 {ID} 自动替换设备编号。"
+          rules={required}
+        >
           <Input />
         </Form.Item>
         <Form.Item name={['config', 'onlineTopic']} label="上线主题" rules={required}>
@@ -66,7 +74,27 @@ export function ConfigForm() {
         <Form.Item name={['config', 'direction']} label="通行方向">
           <Select options={options(directions)} />
         </Form.Item>
-        <Form.Item name={['config', 'doorMode']} label="开门模式（仅模拟）">
+        <Form.Item
+          name={['config', 'doorMode']}
+          label="开门模式（仅模拟）"
+          extra={verification && needsVerification}
+          dependencies={[
+            ['config', 'resume'],
+            ['config', 'upload'],
+          ]}
+          rules={[
+            {
+              validator: async (_, mode) => {
+                if (
+                  mode === 3 &&
+                  (!form.getFieldValue(['config', 'resume']) || !form.getFieldValue(['config', 'upload']))
+                ) {
+                  throw new Error('请检查记录上传和断点续传设置')
+                }
+              },
+            },
+          ]}
+        >
           <Select options={numberOptions({ 0: '本机', 1: '远程，仅抓拍', 2: '本机和远程', 3: '平台核验' })} />
         </Form.Item>
         <NumberField name={['config', 'threshold']} label="识别阈值" decimal max={100} />
@@ -81,7 +109,11 @@ export function ConfigForm() {
           <Switch />
         </Form.Item>
       </div>
-      <Form.Item name={['config', 'beginTime']} label="补报起始时间">
+      <Form.Item
+        name={['config', 'beginTime']}
+        label="补报起始时间"
+        extra="开启断点续传后，修改此时间会将从该时刻起、已启用上传的历史记录重新加入发送队列。"
+      >
         <Input placeholder="YYYY-MM-DD HH:mm:ss" />
       </Form.Item>
       <h3>终端参数</h3>
