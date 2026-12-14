@@ -8,11 +8,11 @@
 | --- | --- | --- | --- |
 | `-addr` | `FRT_ADDR` | `:8080` | HTTP 与 WebSocket 共用监听地址 |
 | `-data` | `FRT_DATA` | `data` | 数据根目录，相对于进程当前工作目录 |
-| `-device-db-limit` | `FRT_DEVICE_DB_LIMIT` | `128` | 同时打开的设备数据库上限，须为正整数，包含空闲连接，不限制设备总数 |
+| `-device-db-limit` | `FRT_DEVICE_DB_LIMIT` | `1000` | 同时打开的设备数据库上限，须为正整数，包含空闲连接，不限制设备总数 |
 | — | `FRT_RESERVED_IDS` | 空 | 逗号分隔的保留设备 ID，禁止创建和启动。服务重启时已启用的同名设备会被停用 |
 | — | `TZ` | 操作系统时区 | 协议时间与每日任务的时区，Compose 默认 `Asia/Shanghai` |
 
-连接上限可参考同时频繁读写的设备数。千台在线、百台活跃可先用默认值。千台持续活跃时可试用 `1024`，观察文件句柄、内存和 WAL 占用。提高上限会减少反复开关设备文件的开销，同时增加资源需求。
+设备库按需打开，默认上限可容纳 1000 台同时活跃的设备。内存或文件句柄有限时，可根据同时频繁读写的设备数调低上限。上限过低会增加反复打开和关闭设备库的开销，调整时请观察吞吐量、文件句柄、内存和 WAL 占用。
 
 保留清单只保护已知编号。MQTT 不能通过普通订阅可靠列举所有已连接的 Client ID。在共享 Broker 上使用专属测试前缀，避免同名客户端互相挤下线。
 
@@ -25,7 +25,7 @@ FRT_BIND=127.0.0.1
 FRT_PORT=8080
 FRT_IMAGE=frt-simulator:local
 FRT_VERSION=dev
-FRT_DEVICE_DB_LIMIT=128
+FRT_DEVICE_DB_LIMIT=1000
 FRT_RESERVED_IDS=REAL-0001,REAL-0002
 TZ=Asia/Shanghai
 FRT_LAB_DELAY=20ms

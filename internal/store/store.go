@@ -22,7 +22,7 @@ var deviceSchema string
 //go:embed schema/audit.sql
 var auditSchema string
 
-const DefaultDeviceLimit = 128
+const DefaultDeviceLimit = 1000
 
 type Store struct {
 	*sql.DB // Simulator management only.
