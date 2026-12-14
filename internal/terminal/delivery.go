@@ -165,7 +165,7 @@ func (l *link) drain(timer *time.Timer) error {
 			if err := l.publish(topic, msg); err != nil {
 				return err
 			}
-			if err := l.db.MarkSent(d.record.ID, c.Resume); err != nil {
+			if err := l.db.MarkSent(l.id, d.record.ID, c.Resume); err != nil {
 				return err
 			}
 			if !c.Resume {

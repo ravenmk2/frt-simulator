@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"database/sql"
 	"slices"
 	"sync"
 	"testing"
@@ -38,9 +37,7 @@ func setup(t *testing.T) (*Scheduler, *recorder) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Write(func(tx *sql.Tx) error {
-		return store.PutDevice(tx, store.Device{ID: "d", Config: store.Defaults()}, false)
-	}); err != nil {
+	if err = db.CreateDevice(store.Device{ID: "d", Config: store.Defaults()}); err != nil {
 		t.Fatal(err)
 	}
 	rec := &recorder{db: db}

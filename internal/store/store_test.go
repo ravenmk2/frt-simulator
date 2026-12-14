@@ -21,7 +21,7 @@ func TestSharedPictures(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	for _, id := range []string{"a", "b"} {
-		if e = db.Write(func(tx *sql.Tx) error { return PutDevice(tx, Device{ID: id, Config: Defaults()}, false) }); e != nil {
+		if e = db.CreateDevice(Device{ID: id, Config: Defaults()}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -60,7 +60,7 @@ func TestSharedPictures(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = db.MarkSent(r.ID, true); e != nil {
+	if e = db.MarkSent("a", r.ID, true); e != nil {
 		t.Fatal(e)
 	}
 	if e = db.MarkAck("b", "rec", r.ID); !errors.Is(e, sql.ErrNoRows) {

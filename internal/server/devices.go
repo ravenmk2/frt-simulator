@@ -41,9 +41,9 @@ type library struct {
 func (a *app) library(c *gin.Context) {
 	templates := strings.HasPrefix(c.FullPath(), "/api/templates")
 	if c.Request.Method == "GET" {
-		q := "SELECT id,name,'' FROM groups ORDER BY name"
+		q := "SELECT id,name,'' FROM device_group ORDER BY name"
 		if templates {
-			q = "SELECT id,name,config FROM templates ORDER BY name"
+			q = "SELECT id,name,config FROM template ORDER BY name"
 		}
 		rows, e := a.db.Query(q)
 		if e != nil {
@@ -84,11 +84,7 @@ func (a *app) library(c *gin.Context) {
 	a.control.Lock()
 	defer a.control.Unlock()
 	if strings.HasSuffix(c.FullPath(), "/delete") {
-		q := "DELETE FROM groups WHERE id=?"
-		if templates {
-			q = "DELETE FROM templates WHERE id=?"
-		}
-		_, e := a.db.Exec(q, i.ID)
+		e := a.db.DeleteLibrary(templates, i.ID)
 		finish(c, e)
 		return
 	}
@@ -114,14 +110,14 @@ func (a *app) library(c *gin.Context) {
 			return
 		}
 		if create {
-			_, err = a.db.Exec("INSERT INTO templates(name,config,id) VALUES(?,?,?)", i.Name, store.JSON(cfg), i.ID)
+			_, err = a.db.Exec("INSERT INTO template(name,config,id) VALUES(?,?,?)", i.Name, store.JSON(cfg), i.ID)
 		} else {
-			_, err = a.db.Exec("UPDATE templates SET name=?,config=? WHERE id=?", i.Name, store.JSON(cfg), i.ID)
+			_, err = a.db.Exec("UPDATE template SET name=?,config=? WHERE id=?", i.Name, store.JSON(cfg), i.ID)
 		}
 	} else if create {
-		_, err = a.db.Exec("INSERT INTO groups(name,id) VALUES(?,?)", i.Name, i.ID)
+		_, err = a.db.Exec("INSERT INTO device_group(name,id) VALUES(?,?)", i.Name, i.ID)
 	} else {
-		_, err = a.db.Exec("UPDATE groups SET name=? WHERE id=?", i.Name, i.ID)
+		_, err = a.db.Exec("UPDATE device_group SET name=? WHERE id=?", i.Name, i.ID)
 	}
 	if err != nil {
 		fail(c, err)
@@ -134,7 +130,7 @@ type querier interface{ QueryRow(string, ...any) *sql.Row }
 
 func templateConfig(db querier, id string, cfg *store.Config) error {
 	var raw string
-	if e := db.QueryRow("SELECT config FROM templates WHERE id=?", id).Scan(&raw); e != nil {
+	if e := db.QueryRow("SELECT config FROM template WHERE id=?", id).Scan(&raw); e != nil {
 		return e
 	}
 	*cfg = store.Defaults()
@@ -156,18 +152,13 @@ func mergeConfig(cfg *store.Config, raw json.RawMessage) error {
 
 // Two devices listening on the same concrete topic can inadvertently process
 // one another's commands, including a bulk delete without a facesluiceId.
-func checkTopics(tx *sql.Tx) error {
-	rows, err := tx.Query(`SELECT id,json_extract(config,'$.broker'),json_extract(config,'$.topic') FROM devices WHERE enabled=1`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
+func checkTopics(all map[string]store.Device) error {
 	seen := map[[2]string]string{}
-	for rows.Next() {
-		var id, broker, topic string
-		if err = rows.Scan(&id, &broker, &topic); err != nil {
-			return err
+	for id, d := range all {
+		if !d.Enabled {
+			continue
 		}
+		broker, topic := d.Config.Broker, d.Config.Topic
 		broker = strings.Replace(strings.ToLower(broker), "tls://", "ssl://", 1)
 		key := [2]string{broker, strings.ReplaceAll(topic, "{ID}", id)}
 		if first, ok := seen[key]; ok {
@@ -175,21 +166,14 @@ func checkTopics(tx *sql.Tx) error {
 		}
 		seen[key] = id
 	}
-	return rows.Err()
+	return nil
 }
-
-func applyReplayStart(tx *sql.Tx, d store.Device, old store.Config) error {
-	cfg := d.Config
-	if !cfg.Resume || cfg.BeginTime == "" || (cfg.BeginTime == old.BeginTime && old.Resume) {
-		return nil
+func lookup(all map[string]store.Device, id string) (store.Device, error) {
+	d, ok := all[id]
+	if !ok {
+		return d, sql.ErrNoRows
 	}
-	t, err := cfg.ReplayStart()
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`UPDATE records SET state='pending'
-		WHERE device=? AND stamp>=? AND ((kind='rec' AND ?) OR (kind='snap' AND ?))`, d.ID, t.UnixMilli(), cfg.Upload != 0, cfg.Stranger)
-	return err
+	return d, nil
 }
 
 func (a *app) saveDevices(c *gin.Context) {
@@ -212,31 +196,30 @@ func (a *app) saveDevices(c *gin.Context) {
 	defer a.control.Unlock()
 	var changed []store.Device
 	var ids []string
-	e := a.db.Write(func(tx *sql.Tx) error {
+	e := a.db.ChangeDevices(!req.Update, func(all map[string]store.Device) ([]store.Device, error) {
 		for _, v := range req.Devices {
 			ids = append(ids, v.ID)
 			if a.reserved[v.ID] {
-				return errors.New("设备编号已保留给真实终端")
+				return nil, errors.New("设备编号已保留给真实终端")
 			}
 			d := store.Device{ID: v.ID, Config: store.Defaults()}
 			if !req.Update && v.CopyFrom != "" {
-				source, e := store.DeviceIn(tx, v.CopyFrom)
+				source, e := lookup(all, v.CopyFrom)
 				if e != nil {
-					return e
+					return nil, e
 				}
 				d.Config, d.TemplateID = source.Config, source.TemplateID
 			}
 			if req.Update {
 				var e error
-				d, e = store.DeviceIn(tx, v.ID)
+				d, e = lookup(all, v.ID)
 				if e != nil {
-					return e
+					return nil, e
 				}
 			}
-			old := d.Config
 			if v.TemplateID != "" && v.TemplateID != d.TemplateID {
-				if e := templateConfig(tx, v.TemplateID, &d.Config); e != nil {
-					return e
+				if e := templateConfig(a.db, v.TemplateID, &d.Config); e != nil {
+					return nil, e
 				}
 			}
 			d.Name = v.Name
@@ -246,19 +229,12 @@ func (a *app) saveDevices(c *gin.Context) {
 				d.Enabled = *v.Enabled
 			}
 			if e := mergeConfig(&d.Config, v.Config); e != nil {
-				return e
+				return nil, e
 			}
-			if e := store.PutDevice(tx, d, req.Update); e != nil {
-				return e
-			}
-			if req.Update {
-				if e := applyReplayStart(tx, d, old); e != nil {
-					return e
-				}
-			}
+			all[d.ID] = d
 			changed = append(changed, d)
 		}
-		return checkTopics(tx)
+		return changed, checkTopics(all)
 	})
 	c.Set("target", target(ids))
 	if e == nil {
@@ -286,20 +262,20 @@ func (a *app) deviceAction(c *gin.Context) {
 	a.control.Lock()
 	defer a.control.Unlock()
 	var changed []store.Device
-	e := a.db.Write(func(tx *sql.Tx) error {
+	if req.Action == "delete" {
+		finish(c, a.deleteDevices(req.IDs))
+		return
+	}
+	e := a.db.ChangeDevices(false, func(all map[string]store.Device) ([]store.Device, error) {
 		for _, id := range req.IDs {
 			if req.Action == "start" && a.reserved[id] {
-				return errors.New("设备编号已保留给真实终端")
+				return nil, errors.New("设备编号已保留给真实终端")
 			}
-			d, e := store.DeviceIn(tx, id)
+			d, e := lookup(all, id)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			switch req.Action {
-			case "delete":
-				if _, e = tx.Exec("DELETE FROM devices WHERE id=?", id); e != nil {
-					return e
-				}
 			case "reboot":
 			case "move", "start", "stop", "configure":
 				switch req.Action {
@@ -310,32 +286,26 @@ func (a *app) deviceAction(c *gin.Context) {
 				case "stop":
 					d.Enabled = false
 				case "configure":
-					old := d.Config
 					if req.TemplateID != "" {
 						d.TemplateID = req.TemplateID
-						if e = templateConfig(tx, d.TemplateID, &d.Config); e != nil {
-							return e
+						if e = templateConfig(a.db, d.TemplateID, &d.Config); e != nil {
+							return nil, e
 						}
 					}
 					if e = mergeConfig(&d.Config, req.Config); e != nil {
-						return e
-					}
-					if e = applyReplayStart(tx, d, old); e != nil {
-						return e
+						return nil, e
 					}
 				}
-				if e = store.PutDevice(tx, d, true); e != nil {
-					return e
-				}
+				all[d.ID] = d
 			default:
-				return errors.New("未知设备操作")
+				return nil, errors.New("未知设备操作")
 			}
 			changed = append(changed, d)
 		}
 		if req.Action == "configure" || req.Action == "start" {
-			return checkTopics(tx)
+			return changed, checkTopics(all)
 		}
-		return nil
+		return changed, nil
 	})
 	if e != nil {
 		fail(c, e)
@@ -350,11 +320,8 @@ func (a *app) deviceAction(c *gin.Context) {
 		case "move":
 		case "reboot":
 			a.manager.Reboot(d.ID)
-		case "delete", "stop":
+		case "stop":
 			wg.Go(func() {
-				if req.Action == "delete" {
-					a.jobs.RemoveDevice(d.ID)
-				}
 				a.manager.Remove(d.ID)
 			})
 		case "start":
@@ -367,4 +334,30 @@ func (a *app) deviceAction(c *gin.Context) {
 	}
 	wg.Wait()
 	ok(c)
+}
+
+func (a *app) deleteDevices(ids []string) error {
+	selected := map[string]store.Device{}
+	for _, id := range ids {
+		d, err := a.db.Device(id)
+		if err != nil {
+			return err
+		}
+		if _, ok := selected[id]; ok {
+			return store.ErrInvalid
+		}
+		selected[id] = d
+	}
+	var wg sync.WaitGroup
+	for id := range selected {
+		wg.Go(func() { a.jobs.RemoveDevice(id); a.manager.Remove(id) })
+	}
+	wg.Wait()
+	if err := a.db.DeleteDevices(ids); err != nil {
+		for _, d := range selected {
+			a.manager.Sync(d)
+		}
+		return errors.Join(err, a.jobs.ResumeDevices(selected))
+	}
+	return nil
 }

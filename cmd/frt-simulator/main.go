@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -27,14 +28,19 @@ func env(key, fallback string) string {
 func main() {
 	addr := flag.String("addr", env("FRT_ADDR", ":8080"), "HTTP listen address")
 	root := flag.String("data", env("FRT_DATA", "data"), "persistent data directory")
+	limit := flag.String("device-db-limit", env("FRT_DEVICE_DB_LIMIT", strconv.Itoa(store.DefaultDeviceLimit)), "maximum number of open device databases")
 	flag.Parse()
-	if err := run(*addr, *root); err != nil {
+	n, err := strconv.Atoi(*limit)
+	if err != nil || n < 1 {
+		log.Fatal("device-db-limit must be a positive integer")
+	}
+	if err := run(*addr, *root, n); err != nil {
 		log.Fatal(err)
 	}
 }
-func run(addr, root string) error {
+func run(addr, root string, limit int) error {
 	gin.SetMode(gin.ReleaseMode)
-	db, err := store.Open(root)
+	db, err := store.OpenWithLimit(root, limit)
 	if err != nil {
 		return err
 	}

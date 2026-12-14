@@ -165,27 +165,56 @@ type StorageStats struct {
 	Corrupt []string `json:"corrupt"`
 }
 
-// Blob references are derived from actual live rows, including historical
-// records. GC rechecks under the same lock used to commit new references.
-func (s *Store) Storage(action string) (StorageStats, error) {
-	stats := StorageStats{Corrupt: []string{}}
-	refs := map[string]bool{}
-	rows, err := s.Query("SELECT blob FROM people WHERE blob<>'' UNION SELECT blob FROM records WHERE blob<>''")
-	if err != nil {
-		return stats, err
+// A GC pass takes a stable reference snapshot. A missing/unreadable device
+// aborts the pass before any file is removed.
+func (s *Store) references(refs map[string]bool) error {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	if s.closed {
+		return errors.New("store closed")
 	}
+	for _, e := range s.devices {
+		if err := s.deviceRefs(e, refs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (s *Store) deviceRefs(e *entry, refs map[string]bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, err := os.Stat(e.path); err != nil {
+		return err
+	}
+	if err := s.pin(e); err != nil {
+		return err
+	}
+	defer s.unpin(e)
+	rows, err := e.db.Query("SELECT blob FROM person WHERE blob<>'' UNION SELECT blob FROM record WHERE blob<>''")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var h string
 		if err = rows.Scan(&h); err != nil {
-			_ = rows.Close()
-			return stats, err
+			return err
 		}
 		refs[h] = true
 	}
-	if err = rows.Err(); err != nil {
+	return rows.Err()
+}
+func (s *Store) Storage(action string) (StorageStats, error) {
+	stats := StorageStats{Corrupt: []string{}}
+	if action == "gc" {
+		s.blobMu.Lock()
+		defer s.blobMu.Unlock()
+	}
+	refs := map[string]bool{}
+	if err := s.references(refs); err != nil {
 		return stats, err
 	}
-	err = filepath.WalkDir(filepath.Join(s.Root, "blobs", "sha256"), func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(s.Root, "blobs", "sha256"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -209,20 +238,13 @@ func (s *Store) Storage(action string) (StorageStats, error) {
 		if !refs[h] {
 			stats.Unused++
 			if action == "gc" && time.Since(info.ModTime()) >= time.Hour {
-				s.blobMu.Lock()
-				defer s.blobMu.Unlock()
-				var live bool
-				if err := s.QueryRow("SELECT EXISTS(SELECT 1 FROM people WHERE blob=? UNION ALL SELECT 1 FROM records WHERE blob=?)", h, h).Scan(&live); err != nil {
+				if err = os.Remove(path); err != nil {
 					return err
 				}
-				if !live {
-					if err = os.Remove(path); err != nil {
-						return err
-					}
-					s.cacheSize -= len(s.cache[h])
-					delete(s.cache, h)
-					stats.Removed++
-				}
+				s.cacheSize -= len(s.cache[h])
+				delete(s.cache, h)
+				stats.Removed++
+
 			}
 		}
 		delete(refs, h)

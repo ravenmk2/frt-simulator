@@ -33,7 +33,7 @@ func (a *app) savePeople(c *gin.Context) {
 	c.Set("target", req.DeviceID+" "+target(req.IDs)+" "+target(req.CustomIDs))
 	if c.FullPath() == "/api/people/delete" {
 		if req.All {
-			_, e := a.db.Exec("DELETE FROM people WHERE device=?", req.DeviceID)
+			e := a.db.DeleteAllPersons(req.DeviceID)
 			finish(c, e)
 		} else {
 			finish(c, a.db.DeletePersons(req.DeviceID, req.CustomIDs))
@@ -146,6 +146,8 @@ func (a *app) records(c *gin.Context) {
 	c.JSON(200, gin.H{"items": list, "total": total})
 }
 func (a *app) tasks(c *gin.Context) {
+	a.control.Lock()
+	defer a.control.Unlock()
 	if c.Request.Method == "GET" {
 		list, e := a.jobs.List()
 		if e != nil {

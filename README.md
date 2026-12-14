@@ -2,9 +2,11 @@
 
 [![Test](https://github.com/ravenmk2/frt-simulator/actions/workflows/test.yml/badge.svg)](https://github.com/ravenmk2/frt-simulator/actions/workflows/test.yml) [![License](https://img.shields.io/github/license/ravenmk2/frt-simulator)](LICENSE)
 
-在浏览器里批量管理虚拟人脸终端，调试 MQTT 人员下发、识别上报和补传，复现门禁、闸机和高峰通行负载。每台设备独立连接 Broker，拥有自己的人员库、配置、识别记录和任务。相同照片在本地按内容共享。
+在浏览器里批量管理虚拟人脸终端，调试 MQTT 人员下发、识别上报和补传，复现门禁、闸机和高峰通行负载。每台设备独立连接 Broker，使用独立的 SQLite 文件保存人员、配置、识别记录和任务。相同照片在本地按内容共享。
 
 模拟器按参数生成识别结果，不运行真实人脸算法。支持的消息、真机差异和限制见 [MQTT 联调说明](docs/protocol.md)。
+
+首次启动时使用空数据目录或容器卷，详见[数据目录](docs/deployment.md#数据目录)。
 
 ## 用独立测试平台跑通第一条记录
 

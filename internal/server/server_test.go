@@ -187,3 +187,24 @@ func TestSharedTopicAndReplayStart(t *testing.T) {
 		t.Fatal("manual replay must exclude pending", n, e)
 	}
 }
+
+func TestDeleteDeviceWithReadOnlyManagementDB(t *testing.T) {
+	api, db := newTest(t)
+	api.call("setup", setupBody, 200)
+	api.call("devices", `{"devices":[{"id":"a"},{"id":"b"}]}`, 200)
+	api.call("tasks", `{"ids":["a","b"],"task":{"name":"paused-offline","mode":"random","minMs":100,"maxMs":100}}`, 200)
+	if _, err := db.Exec("PRAGMA query_only=ON"); err != nil {
+		t.Fatal(err)
+	}
+	api.call("devices/action", `{"ids":["a","unknown"],"action":"delete"}`, 400)
+	if len(db.Tasks()) != 2 {
+		t.Fatal("partial deletion")
+	}
+	api.call("devices/action", `{"ids":["a"],"action":"delete"}`, 200)
+	if tasks := db.Tasks(); len(tasks) != 1 || tasks[0].Device != "b" {
+		t.Fatal(tasks)
+	}
+	if audit := api.call("audit", "", 200); !strings.Contains(audit, "delete a") {
+		t.Fatal(audit)
+	}
+}

@@ -55,7 +55,7 @@ func (a *app) current(c *gin.Context) (user, error) {
 	if e != nil {
 		return u, e
 	}
-	e = a.db.QueryRow(`SELECT u.id,u.username,u.role FROM users u JOIN sessions s ON u.id=s.user_id
+	e = a.db.QueryRow(`SELECT u.id,u.username,u.role FROM user u JOIN session s ON u.id=s.user_id
  WHERE s.token=? AND s.expires>? AND u.disabled=0`, tokenHash(token), time.Now().Unix()).Scan(&u.ID, &u.Username, &u.Role)
 	return u, e
 }
@@ -65,7 +65,7 @@ func (a *app) me(c *gin.Context) {
 		return
 	}
 	var count int
-	if e := a.db.QueryRow("SELECT count(*) FROM users").Scan(&count); e != nil {
+	if e := a.db.QueryRow("SELECT count(*) FROM user").Scan(&count); e != nil {
 		fail(c, e)
 		return
 	}
@@ -77,7 +77,7 @@ func (a *app) audit(c *gin.Context, name string) {
 	if c.Writer.Status() >= 400 {
 		result = "failed"
 	}
-	_, _ = a.db.Exec("INSERT INTO audit(time,username,action,target,result) VALUES(?,?,?,?,?)", time.Now().UnixMilli(), name, c.FullPath(), c.GetString("target"), result)
+	_, _ = a.db.Audit.Exec("INSERT INTO audit(time,username,action,target,result) VALUES(?,?,?,?,?)", time.Now().UnixMilli(), name, c.FullPath(), c.GetString("target"), result)
 }
 func (a *app) require(c *gin.Context) {
 	u, err := a.current(c)
@@ -132,7 +132,7 @@ func (a *app) login(c *gin.Context) {
 			fail(c, err)
 			return
 		}
-		res, err := a.db.Exec("INSERT INTO users(username,password,role) SELECT ?,?,'admin' WHERE NOT EXISTS(SELECT 1 FROM users)", in.Username, hash)
+		res, err := a.db.Exec("INSERT INTO user(username,password,role) SELECT ?,?,'admin' WHERE NOT EXISTS(SELECT 1 FROM user)", in.Username, hash)
 		if err != nil {
 			fail(c, err)
 			return
@@ -146,15 +146,15 @@ func (a *app) login(c *gin.Context) {
 		u.Role = "admin"
 	} else {
 		var hash string
-		err := a.db.QueryRow("SELECT id,username,role,password FROM users WHERE username=? AND disabled=0", in.Username).Scan(&u.ID, &u.Username, &u.Role, &hash)
+		err := a.db.QueryRow("SELECT id,username,role,password FROM user WHERE username=? AND disabled=0", in.Username).Scan(&u.ID, &u.Username, &u.Role, &hash)
 		if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
 			c.AbortWithStatusJSON(401, gin.H{"error": "账号或密码错误"})
 			return
 		}
 	}
 	token := randomToken()
-	_, _ = a.db.Exec("DELETE FROM sessions WHERE expires<=?", time.Now().Unix())
-	if _, e := a.db.Exec("INSERT INTO sessions VALUES(?,?,?)", tokenHash(token), u.ID, time.Now().Add(24*time.Hour).Unix()); e != nil {
+	_, _ = a.db.Exec("DELETE FROM session WHERE expires<=?", time.Now().Unix())
+	if _, e := a.db.Exec("INSERT INTO session VALUES(?,?,?)", tokenHash(token), u.ID, time.Now().Add(24*time.Hour).Unix()); e != nil {
 		fail(c, e)
 		return
 	}
@@ -164,12 +164,12 @@ func (a *app) login(c *gin.Context) {
 }
 func (a *app) logout(c *gin.Context) {
 	token, _ := c.Cookie(cookieName)
-	_, _ = a.db.Exec("DELETE FROM sessions WHERE token=?", tokenHash(token))
+	_, _ = a.db.Exec("DELETE FROM session WHERE token=?", tokenHash(token))
 	c.SetCookie(cookieName, "", -1, "/", "", c.Request.TLS != nil, true)
 	ok(c)
 }
 func (a *app) users(c *gin.Context) {
-	rows, err := a.db.Query("SELECT id,username,role,disabled FROM users ORDER BY id")
+	rows, err := a.db.Query("SELECT id,username,role,disabled FROM user ORDER BY id")
 	if err != nil {
 		fail(c, err)
 		return
@@ -207,13 +207,13 @@ func (a *app) saveUser(c *gin.Context) {
 	}
 	err = a.db.Write(func(tx *sql.Tx) error {
 		if in.ID == 0 {
-			_, err := tx.Exec("INSERT INTO users(username,role,password,disabled) VALUES(?,?,?,?)", in.Username, in.Role, hash, in.Disabled)
+			_, err := tx.Exec("INSERT INTO user(username,role,password,disabled) VALUES(?,?,?,?)", in.Username, in.Role, hash, in.Disabled)
 			return err
 		}
 		if in.ID == c.MustGet("user").(user).ID && (in.Disabled || in.Role != "admin") {
 			return errors.New("不能禁用自己或撤销自己的管理员权限")
 		}
-		r, err := tx.Exec("UPDATE users SET username=?,role=?,disabled=?,password=coalesce(nullif(?,''),password) WHERE id=?", in.Username, in.Role, in.Disabled, hash, in.ID)
+		r, err := tx.Exec("UPDATE user SET username=?,role=?,disabled=?,password=coalesce(nullif(?,''),password) WHERE id=?", in.Username, in.Role, in.Disabled, hash, in.ID)
 		if err != nil {
 			return err
 		}
@@ -221,7 +221,7 @@ func (a *app) saveUser(c *gin.Context) {
 			return sql.ErrNoRows
 		}
 		if in.Disabled || hash != "" {
-			_, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", in.ID)
+			_, err = tx.Exec("DELETE FROM session WHERE user_id=?", in.ID)
 		}
 		return err
 	})
@@ -230,11 +230,11 @@ func (a *app) saveUser(c *gin.Context) {
 func (a *app) audits(c *gin.Context) {
 	offset, size := page(c)
 	var total int
-	if err := a.db.QueryRow("SELECT count(*) FROM audit").Scan(&total); err != nil {
+	if err := a.db.Audit.QueryRow("SELECT count(*) FROM audit").Scan(&total); err != nil {
 		fail(c, err)
 		return
 	}
-	rows, err := a.db.Query("SELECT time,username,action,target,result FROM audit ORDER BY id DESC LIMIT ? OFFSET ?", size, offset)
+	rows, err := a.db.Audit.Query("SELECT time,username,action,target,result FROM audit ORDER BY id DESC LIMIT ? OFFSET ?", size, offset)
 	if err != nil {
 		fail(c, err)
 		return

@@ -92,6 +92,7 @@ type Scheduler struct {
 	terminal Terminal
 	mu       sync.Mutex
 	jobs     map[int64]*worker
+	attempts chan struct{}
 	closed   bool
 }
 type worker struct {
@@ -101,7 +102,7 @@ type worker struct {
 }
 
 func New(db *store.Store, m Terminal) (*Scheduler, error) {
-	s := &Scheduler{db: db, terminal: m, jobs: map[int64]*worker{}}
+	s := &Scheduler{db: db, terminal: m, jobs: map[int64]*worker{}, attempts: make(chan struct{}, 16)}
 	list, err := s.List()
 	if err != nil {
 		return nil, err
@@ -114,26 +115,15 @@ func New(db *store.Store, m Terminal) (*Scheduler, error) {
 	return s, nil
 }
 func (s *Scheduler) List() ([]Task, error) {
-	rows, e := s.db.Query("SELECT id,data FROM tasks ORDER BY id DESC")
-	if e != nil {
-		return nil, e
-	}
-	defer func() { _ = rows.Close() }()
 	out := []Task{}
-	for rows.Next() {
-		var t Task
-		var data string
-		var id int64
-		if e = rows.Scan(&id, &data); e != nil {
-			return nil, e
+	for _, r := range s.db.Tasks() {
+		t, err := decodeTask(r)
+		if err != nil {
+			return nil, err
 		}
-		if e = json.Unmarshal([]byte(data), &t); e != nil {
-			return nil, e
-		}
-		t.ID = id
 		out = append(out, t)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 func (s *Scheduler) Create(ids []string, t Task) error {
 	if err := t.validate(); err != nil {
@@ -154,30 +144,12 @@ func (s *Scheduler) Create(ids []string, t Task) error {
 	t.Failed = 0
 	t.Error = ""
 	t.State = "running"
-	var created []Task
-	e := s.db.Write(func(tx *sql.Tx) error {
-		for _, id := range ids {
-			job := t
-			job.DeviceID = id
-			if t.ID == 0 {
-				r, err := tx.Exec("INSERT INTO tasks(device,data) VALUES(?,?)", id, store.JSON(job))
-				if err != nil {
-					return err
-				}
-				job.ID, _ = r.LastInsertId()
-			} else {
-				r, err := tx.Exec("UPDATE tasks SET data=?,device=? WHERE id=?", store.JSON(job), id, t.ID)
-				if err != nil {
-					return err
-				}
-				if n, _ := r.RowsAffected(); n != 1 {
-					return sql.ErrNoRows
-				}
-			}
-			created = append(created, job)
-		}
-		return nil
-	})
+	rows := make([]store.TaskRow, len(ids))
+	for i, id := range ids {
+		t.DeviceID = id
+		rows[i] = store.TaskRow{ID: t.ID, Device: id, Data: store.JSON(t)}
+	}
+	e := s.db.ChangeTasks(rows)
 	if e != nil {
 		// A failed edit must not orphan a previously running schedule.
 		if t.ID != 0 {
@@ -187,19 +159,24 @@ func (s *Scheduler) Create(ids []string, t Task) error {
 		}
 		return e
 	}
-	for _, job := range created {
-		s.launch(job)
+	for _, r := range rows {
+		t.ID, t.DeviceID = r.ID, r.Device
+		s.launch(t)
 	}
 	return nil
 }
 func (s *Scheduler) load(id int64) (Task, error) {
-	var t Task
-	var data string
-	if err := s.db.QueryRow("SELECT data FROM tasks WHERE id=?", id).Scan(&data); err != nil {
-		return t, err
+	for _, r := range s.db.Tasks() {
+		if r.ID == id {
+			return decodeTask(r)
+		}
 	}
-	err := json.Unmarshal([]byte(data), &t)
-	t.ID = id
+	return Task{}, sql.ErrNoRows
+}
+func decodeTask(r store.TaskRow) (Task, error) {
+	var t Task
+	err := json.Unmarshal([]byte(r.Data), &t)
+	t.ID, t.DeviceID = r.ID, r.Device
 	return t, err
 }
 func (s *Scheduler) Action(ids []int64, action string) error {
@@ -216,29 +193,35 @@ func (s *Scheduler) Action(ids []int64, action string) error {
 	// may itself be committing its final event, so waiting inside Write deadlocks.
 	selected := map[int64]bool{}
 	for _, id := range ids {
-		if !selected[id] {
-			s.cancel(id)
-			selected[id] = true
+		selected[id] = true
+		if w := s.jobs[id]; w != nil {
+			w.cancel()
 		}
 	}
+	for id := range selected {
+		s.cancel(id)
+	}
 	var launch []Task
-	err := s.db.Write(func(tx *sql.Tx) error {
+	err := func() error {
+		all := map[int64]store.TaskRow{}
+		for _, row := range s.db.Tasks() {
+			all[row.ID] = row
+		}
+		var changes []store.TaskRow
 		for id := range selected {
-			var data string
-			if e := tx.QueryRow("SELECT data FROM tasks WHERE id=?", id).Scan(&data); e != nil {
-				return e
+			row, ok := all[id]
+			if !ok {
+				return sql.ErrNoRows
 			}
 			if action == "delete" {
-				if _, e := tx.Exec("DELETE FROM tasks WHERE id=?", id); e != nil {
-					return e
-				}
+				row.Data = ""
+				changes = append(changes, row)
 				continue
 			}
-			var t Task
-			if e := json.Unmarshal([]byte(data), &t); e != nil {
+			t, e := decodeTask(row)
+			if e != nil {
 				return e
 			}
-			t.ID = id
 			switch action {
 			case "pause":
 				if t.State != "running" {
@@ -259,12 +242,11 @@ func (s *Scheduler) Action(ids []int64, action string) error {
 				t.State = "running"
 				launch = append(launch, t)
 			}
-			if _, e := tx.Exec("UPDATE tasks SET data=? WHERE id=?", store.JSON(t), id); e != nil {
-				return e
-			}
+			row.Data = store.JSON(t)
+			changes = append(changes, row)
 		}
-		return nil
-	})
+		return s.db.ChangeTasks(changes)
+	}()
 	if err != nil {
 		for id := range selected {
 			if t, e := s.load(id); e == nil && t.State == "running" {
@@ -282,7 +264,7 @@ func (s *Scheduler) Action(ids []int64, action string) error {
 // A transient write failure must not leave a running task with no worker.
 func (s *Scheduler) persistUntilSaved(ctx context.Context, t Task) bool {
 	for {
-		if _, err := s.db.Exec("UPDATE tasks SET data=? WHERE id=?", store.JSON(t), t.ID); err == nil {
+		if err := s.db.SaveTask(t.DeviceID, t.ID, store.JSON(t)); err == nil {
 			return true
 		}
 		select {
@@ -357,68 +339,113 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 		if !t.active(now) || !t.Offline && !s.terminal.Online(t.DeviceID) {
 			continue
 		}
-		if len(people) == 0 || t.Mode == "random" && !t.Once && len(t.CustomIDs) == 0 && now.After(refresh) {
-			var err error
-			if len(t.CustomIDs) > 0 {
-				people = slices.Clone(t.CustomIDs)
-			} else {
-				people, err = s.db.PersonIDs(t.DeviceID)
+		// Keep each attempt's roster read, lookup and commit close together
+		// in the device cache. Leave room for MQTT acknowledgements and the UI.
+		select {
+		case <-ctx.Done():
+			return
+		case s.attempts <- struct{}{}:
+		}
+		done := func() bool {
+			defer func() { <-s.attempts }()
+			now = time.Now()
+			if ctx.Err() != nil {
+				return true
 			}
-			if err != nil || len(people) == 0 {
-				if t.Error != "人员库为空" {
-					t.Error = "人员库为空"
-					s.persistUntilSaved(ctx, t)
+			if t.End != nil && !now.Before(*t.End) {
+				wait = 0
+				return false
+			}
+			if !t.active(now) {
+				return false
+			}
+			if len(people) == 0 || t.Mode == "random" && !t.Once && len(t.CustomIDs) == 0 && now.After(refresh) {
+				var err error
+				if len(t.CustomIDs) > 0 {
+					people = slices.Clone(t.CustomIDs)
+				} else {
+					people, err = s.db.PersonIDs(t.DeviceID)
 				}
-				continue
+				if err != nil || len(people) == 0 {
+					if t.Error != "人员库为空" {
+						t.Error = "人员库为空"
+						s.persistUntilSaved(ctx, t)
+					}
+					return false
+				}
+				refresh = now.Add(30 * time.Second)
+				if t.Once && t.Count >= len(people) {
+					t.State = "done"
+					s.persistUntilSaved(ctx, t)
+					return true
+				}
+				cursor = t.Count % len(people)
+				if t.Mode == "shuffle" || t.Mode == "random" && t.Once {
+					rng := rand.New(rand.NewPCG(uint64(t.ID), uint64(t.Count/len(people))))
+					rng.Shuffle(len(people), func(i, j int) { people[i], people[j] = people[j], people[i] })
+				}
 			}
-			refresh = now.Add(30 * time.Second)
-			if t.Once && t.Count >= len(people) {
+			idx := cursor
+			if t.Mode == "random" && !t.Once {
+				idx = rand.IntN(len(people))
+			}
+			pic := rand.IntN(100) < t.Picture
+			status := 1
+			if rand.IntN(100) >= t.Success {
+				status = 2
+			}
+			person := people[idx]
+			t.Error = ""
+			t.Count++
+			cursor++
+			if cursor >= len(people) && (t.Mode != "random" || t.Once) {
+				people = nil
+				if t.Once {
+					t.State = "done"
+				}
+			}
+			if t.Limit > 0 && t.Count >= t.Limit {
 				t.State = "done"
-				s.persistUntilSaved(ctx, t)
-				return
 			}
-			cursor = t.Count % len(people)
-			if t.Mode == "shuffle" || t.Mode == "random" && t.Once {
-				rng := rand.New(rand.NewPCG(uint64(t.ID), uint64(t.Count/len(people))))
-				rng.Shuffle(len(people), func(i, j int) { people[i], people[j] = people[j], people[i] })
+			_, err := s.terminal.Recognize(t.DeviceID, store.Recognition{
+				CustomID: person, Picture: &pic, Status: status, Direction: t.Direction, Offline: t.Offline,
+				Progress: &store.TaskProgress{ID: t.ID, Data: store.JSON(t)},
+			})
+			if err != nil {
+				t.Error = err.Error()
+				t.Failed++
+				if !s.persistUntilSaved(ctx, t) {
+					return true
+				}
 			}
-		}
-		idx := cursor
-		if t.Mode == "random" && !t.Once {
-			idx = rand.IntN(len(people))
-		}
-		pic := rand.IntN(100) < t.Picture
-		status := 1
-		if rand.IntN(100) >= t.Success {
-			status = 2
-		}
-		person := people[idx]
-		t.Error = ""
-		t.Count++
-		cursor++
-		if cursor >= len(people) && (t.Mode != "random" || t.Once) {
-			people = nil
-			if t.Once {
-				t.State = "done"
+			if t.State == "done" {
+				return true
 			}
-		}
-		if t.Limit > 0 && t.Count >= t.Limit {
-			t.State = "done"
-		}
-		_, err := s.terminal.Recognize(t.DeviceID, store.Recognition{
-			CustomID: person, Picture: &pic, Status: status, Direction: t.Direction, Offline: t.Offline,
-			Progress: &store.TaskProgress{ID: t.ID, Data: store.JSON(t)},
-		})
-		if err != nil {
-			t.Error = err.Error()
-			t.Failed++
-			if !s.persistUntilSaved(ctx, t) {
-				return
-			}
-		}
-		if t.State == "done" {
+			wait = time.Duration(t.MinMs+rand.IntN(t.MaxMs-t.MinMs+1)) * time.Millisecond
+			return false
+		}()
+		if done {
 			return
 		}
-		wait = time.Duration(t.MinMs+rand.IntN(t.MaxMs-t.MinMs+1)) * time.Millisecond
+
 	}
+}
+
+// ResumeDevices restores running jobs if moving the device directories failed.
+func (s *Scheduler) ResumeDevices(devices map[string]store.Device) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return context.Canceled
+	}
+	jobs, err := s.List()
+	if err != nil {
+		return err
+	}
+	for _, t := range jobs {
+		if _, ok := devices[t.DeviceID]; ok && t.State == "running" && s.jobs[t.ID] == nil {
+			s.launch(t)
+		}
+	}
+	return nil
 }

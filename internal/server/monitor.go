@@ -1,8 +1,6 @@
 package server
 
 import (
-	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -42,54 +40,34 @@ func (a *app) collect() {
 		seq, traffic, events = n, bytes, count
 		devices := []liveDevice{}
 		online, connected, people := 0, 0, 0
-		rows, e := a.db.Query("SELECT id,enabled,persons FROM devices ORDER BY id")
-		if e == nil {
-			for rows.Next() {
-				var d liveDevice
-				if rows.Scan(&d.ID, &d.Enabled, &d.Persons) != nil {
-					continue
-				}
-				status := a.manager.Status(d.ID)
-				d.State = status.State
-				d.Error = status.Error
-				if d.State == "online" {
-					online++
-				}
-				if d.State == "online" || d.State == "waiting" {
-					connected++
-				}
-				people += d.Persons
-				devices = append(devices, d)
+		snapshot := a.db.Snapshot()
+		for _, v := range snapshot.Devices {
+			d := liveDevice{ID: v.ID, Enabled: v.Enabled, Persons: v.Persons}
+			status := a.manager.Status(d.ID)
+			d.State = status.State
+			d.Error = status.Error
+			if d.State == "online" {
+				online++
 			}
-			_ = rows.Close()
+			if d.State == "online" || d.State == "waiting" {
+				connected++
+			}
+			people += d.Persons
+			devices = append(devices, d)
 		}
 		stats["total"] = len(devices)
 		stats["online"] = online
 		stats["connected"] = connected
 		stats["people"] = people
-		var running, records, pending int
-		var latency, success float64
-		_ = a.db.QueryRow("SELECT COUNT(*) FROM tasks WHERE json_extract(data,'$.state')='running'").Scan(&running)
-		_ = a.db.QueryRow("SELECT COUNT(*) FROM records").Scan(&records)
-		_ = a.db.QueryRow("SELECT COUNT(*) FROM records WHERE state='pending'").Scan(&pending)
-		_ = a.db.QueryRow(`SELECT coalesce(avg(CASE WHEN state='acked' THEN latency END),0),
- coalesce(avg(CASE WHEN state IN ('sent','acked') THEN 100.0 WHEN state='pending' THEN 0.0 END),0)
- FROM (SELECT state,latency FROM records ORDER BY id DESC LIMIT 1000)`).Scan(&latency, &success)
-		stats["running"] = running
-		stats["records"] = records
-		stats["pending"] = pending
-		stats["latencyMs"] = latency
-		stats["success"] = success
+		stats["running"] = snapshot.Running
+		stats["records"] = snapshot.Records
+		stats["pending"] = snapshot.Pending
+		stats["latencyMs"] = snapshot.Latency
+		stats["success"] = snapshot.Success
 		var memory runtime.MemStats
 		runtime.ReadMemStats(&memory)
 		stats["memory"] = memory.Alloc
-		var size int64
-		for _, file := range []string{"simulator.db", "simulator.db-wal"} {
-			if info, e := os.Stat(filepath.Join(a.db.Root, file)); e == nil {
-				size += info.Size()
-			}
-		}
-		stats["dbSize"] = size
+		stats["dbSize"] = snapshot.Size
 		a.metrics.Lock()
 		a.metrics.stats = stats
 		a.metrics.devices = devices

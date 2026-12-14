@@ -1,9 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"os"
+	"slices"
+	"sort"
 	"time"
 )
 
@@ -26,52 +29,89 @@ func (s *Store) CommitRecord(r Record, progress *TaskProgress) (Record, error) {
 			return r, e
 		}
 	}
-	err := s.Write(func(tx *sql.Tx) error {
-		res, err := tx.Exec("INSERT INTO records(device,kind,custom,name,blob,stamp,state,data) VALUES(?,?,?,?,?,?,?,?)", r.DeviceID, r.Kind, r.CustomID, r.Name, r.Blob, r.Time.UnixMilli(), r.State, JSON(r))
-		if err != nil {
-			return err
-		}
-		r.ID, err = res.LastInsertId()
+
+	d, release, err := s.acquire(r.DeviceID)
+	if err != nil {
+		return r, err
+	}
+	defer release()
+	r.ID, err = s.nextID("record")
+	if err != nil {
+		return r, err
+	}
+	err = write(d.db, func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO record(id,kind,custom,name,blob,stamp,state,data) VALUES(?,?,?,?,?,?,?,?)", r.ID, r.Kind, r.CustomID, r.Name, r.Blob, r.Time.UnixMilli(), r.State, JSON(r))
 		if err != nil || progress == nil {
 			return err
 		}
-		res, err = tx.Exec("UPDATE tasks SET data=? WHERE id=? AND device=?", progress.Data, progress.ID, r.DeviceID)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return sql.ErrNoRows
-		}
-		return nil
+		return updateTask(tx, progress.ID, progress.Data)
 	})
 	if err != nil {
 		return r, err
 	}
+	d.meta.Lock()
+	defer d.meta.Unlock()
+	if progress != nil {
+		d.tasks[progress.ID] = progress.Data
+	}
+	d.records++
+	if r.State == "pending" {
+		d.pending++
+	}
+	if len(d.recent) == window {
+		d.recent = d.recent[1:]
+	}
+	d.recent = append(d.recent, sample{r.ID, r.State, 0})
 	s.logMu.Lock()
 	s.recognized++
 	s.logMu.Unlock()
-	return r, err
+	return r, nil
 }
+
 func (s *Store) MarkAck(device, kind string, id int64) error {
-	res, err := s.Exec("UPDATE records SET state='acked',latency=MAX(0,?-COALESCE(sent,?)) WHERE device=? AND kind=? AND id=? AND state IN ('pending','sent','acked')", time.Now().UnixMilli(), time.Now().UnixMilli(), device, kind, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	now := time.Now().UnixMilli()
+	return s.mark(device, id, "UPDATE record SET state='acked',latency=MAX(0,?-COALESCE(sent,?)) WHERE kind=? AND id=? AND state IN ('pending','sent','acked')", now, now, kind, id)
 }
-func (s *Store) MarkSent(id int64, pending bool) error {
+func (s *Store) MarkSent(device string, id int64, pending bool) error {
 	state := "sent"
 	if pending {
 		state = "pending"
 	}
-	_, err := s.Exec("UPDATE records SET state=CASE WHEN state='acked' THEN state ELSE ? END,attempts=attempts+1,sent=? WHERE id=?", state, time.Now().UnixMilli(), id)
-	return err
+	return s.mark(device, id, "UPDATE record SET state=CASE WHEN state='acked' THEN state ELSE ? END,attempts=attempts+1,sent=? WHERE id=?", state, time.Now().UnixMilli(), id)
+}
+func (s *Store) mark(device string, id int64, q string, args ...any) error {
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return err
+	}
+	defer release()
+	i := sort.Search(len(d.recent), func(i int) bool { return d.recent[i].id >= id })
+	inWindow := i < len(d.recent) && d.recent[i].id == id
+	var old string
+	if inWindow {
+		old = d.recent[i].state
+	} else if err = d.db.QueryRow("SELECT state FROM record WHERE id=?", id).Scan(&old); err != nil {
+		return err
+	}
+	x := sample{id: id}
+	if err = d.db.QueryRow(q+" RETURNING state,latency", args...).Scan(&x.state, &x.latency); err != nil {
+		return err
+	}
+	d.meta.Lock()
+	defer d.meta.Unlock()
+	if old == "pending" {
+		d.pending--
+	}
+	if x.state == "pending" {
+		d.pending++
+	}
+	if inWindow {
+		d.recent[i] = x
+	}
+	return nil
 }
 
-const recordFields = "SELECT data,id,state,attempts,latency FROM records"
+const recordFields = "SELECT data,id,state,attempts,latency FROM record"
 
 func readRecord(row scanner) (Record, error) {
 	var r Record
@@ -91,42 +131,121 @@ func readRecord(row scanner) (Record, error) {
 	r.LatencyMs = latency
 	return r, nil
 }
-func (s *Store) FirstPending(device, kind string) (Record, error) {
-	if kind == "" {
-		return readRecord(s.QueryRow(recordFields+" WHERE device=? AND state='pending' ORDER BY id LIMIT 1", device))
+
+func (s *Store) Record(device string, id int64) (Record, error) {
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return Record{}, err
 	}
-	return readRecord(s.QueryRow(recordFields+" WHERE device=? AND kind=? AND state='pending' ORDER BY id LIMIT 1", device, kind))
+	defer release()
+	return readRecord(d.db.QueryRow(recordFields+" WHERE id=?", id))
+}
+func (s *Store) FirstPending(device, kind string) (Record, error) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	d := s.devices[device]
+	if d == nil || s.closed {
+		return Record{}, sql.ErrNoRows
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pending == 0 {
+		return Record{}, sql.ErrNoRows
+	}
+	if err := s.pin(d); err != nil {
+		return Record{}, err
+	}
+	defer s.unpin(d)
+	if kind == "" {
+		return readRecord(d.db.QueryRow(recordFields + " WHERE state='pending' ORDER BY id LIMIT 1"))
+	}
+	return readRecord(d.db.QueryRow(recordFields+" WHERE kind=? AND state='pending' ORDER BY id LIMIT 1", kind))
 }
 func (s *Store) QueueRecordsFrom(device, kind string, from time.Time) error {
-	_, err := s.Exec("UPDATE records SET state='pending' WHERE device=? AND kind=? AND stamp>=?", device, kind, from.UnixMilli())
-	return err
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if _, err = d.db.Exec("UPDATE record SET state='pending' WHERE kind=? AND stamp>=?", kind, from.UnixMilli()); err != nil {
+		return err
+	}
+	return d.loadRecords()
 }
 func (s *Store) RecordsByTime(device, kind string, from, to time.Time, offset, limit int) ([]Record, int, error) {
-	return s.recordPage(" WHERE device=? AND kind=? AND state<>'pending' AND stamp BETWEEN ? AND ?", []any{device, kind, from.UnixMilli(), to.UnixMilli() + 999}, "id", offset, limit)
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer release()
+	return d.recordPage(" WHERE kind=? AND state<>'pending' AND stamp BETWEEN ? AND ?", []any{kind, from.UnixMilli(), to.UnixMilli() + 999}, "id", offset, limit)
 }
 func (s *Store) Records(device, q string, offset, limit int) ([]Record, int, error) {
-	cond := " WHERE 1=1"
+	cond := ""
 	var args []any
-	if device != "" {
-		cond += " AND device=?"
-		args = append(args, device)
-	}
 	if q != "" {
-		cond += " AND (instr(custom,?)>0 OR instr(name,?)>0)"
-		args = append(args, q, q)
+		cond = " WHERE (instr(custom,?)>0 OR instr(name,?)>0)"
+		args = []any{q, q}
 	}
-	return s.recordPage(cond, args, "id DESC", offset, limit)
+	if device != "" {
+		d, release, err := s.acquire(device)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer release()
+		return d.recordPage(cond, args, "id DESC", offset, limit)
+	}
+	if offset < 0 || limit < 0 || offset+limit < offset {
+		return nil, 0, ErrInvalid
+	}
+	// Merge only the newest offset+limit rows, skipping devices whose
+	// newest ID cannot make the page. Never hold two leases simultaneously.
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	if s.closed {
+		return nil, 0, sql.ErrNoRows
+	}
+	total := 0
+	out := []Record{}
+	for _, e := range s.devices {
+		items, n, err := s.pageCandidates(e, cond, args, offset+limit, out)
+		if err != nil {
+			return nil, 0, err
+		}
+		total += n
+		if len(items) > 0 {
+			out = append(out, items...)
+			slices.SortFunc(out, func(a, b Record) int { return cmp.Compare(b.ID, a.ID) })
+			out = out[:min(len(out), offset+limit)]
+		}
+	}
+	return out[min(offset, len(out)):], total, nil
 }
-func (s *Store) recordPage(cond string, args []any, order string, offset, limit int) ([]Record, int, error) {
+func (s *Store) pageCandidates(e *entry, cond string, args []any, n int, top []Record) ([]Record, int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.records == 0 {
+		return nil, 0, nil
+	}
+	if cond == "" && (n == 0 || len(top) == n && e.recent[len(e.recent)-1].id < top[n-1].ID) {
+		return nil, e.records, nil
+	}
+	if err := s.pin(e); err != nil {
+		return nil, 0, err
+	}
+	defer s.unpin(e)
+	return e.recordPage(cond, args, "id DESC", 0, n)
+}
+func (d *entry) recordPage(cond string, args []any, order string, offset, limit int) ([]Record, int, error) {
 	var total int
-	if err := s.QueryRow("SELECT COUNT(*) FROM records"+cond, args...).Scan(&total); err != nil {
+	if err := d.db.QueryRow("SELECT COUNT(*) FROM record"+cond, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	out := []Record{}
 	if limit == 0 {
 		return out, total, nil
 	}
-	rows, err := s.Query(recordFields+cond+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	rows, err := d.db.Query(recordFields+cond+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -184,8 +303,4 @@ func (s *Store) Messages(after uint64, id string) ([]Message, uint64) {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, s.sequence
-}
-
-func (s *Store) Record(device string, id int64) (Record, error) {
-	return readRecord(s.QueryRow(recordFields+" WHERE device=? AND id=?", device, id))
 }

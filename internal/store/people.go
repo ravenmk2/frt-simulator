@@ -18,10 +18,20 @@ func readPerson(row scanner) (Person, error) {
 	return p, json.Unmarshal([]byte(data), &p)
 }
 func (s *Store) GetPerson(device, customID string) (Person, error) {
-	return readPerson(s.QueryRow("SELECT data FROM people WHERE device=? AND custom=?", device, customID))
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return Person{}, err
+	}
+	defer release()
+	return readPerson(d.db.QueryRow("SELECT data FROM person WHERE custom=?", customID))
 }
 func (s *Store) PersonIDs(device string) ([]string, error) {
-	rows, err := s.Query("SELECT custom FROM people WHERE device=? ORDER BY num", device)
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := d.db.Query("SELECT custom FROM person ORDER BY num")
 	if err != nil {
 		return nil, err
 	}
@@ -37,8 +47,13 @@ func (s *Store) PersonIDs(device string) ([]string, error) {
 	return ids, rows.Err()
 }
 func (s *Store) SearchPersons(device, q, from, to string, offset, limit int) ([]Person, int, error) {
-	cond := " WHERE device=?"
-	args := []any{device}
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer release()
+	cond := " WHERE 1=1"
+	var args []any
 	if q != "" {
 		cond += " AND (instr(name,?)>0 OR instr(custom,?)>0)"
 		args = append(args, q, q)
@@ -60,10 +75,10 @@ func (s *Store) SearchPersons(device, q, from, to string, offset, limit int) ([]
 		args = append(args, t.UnixMilli())
 	}
 	var total int
-	if err := s.QueryRow("SELECT count(*) FROM people"+cond, args...).Scan(&total); err != nil {
+	if err := d.db.QueryRow("SELECT count(*) FROM person"+cond, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.Query("SELECT data FROM people"+cond+" ORDER BY num LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	rows, err := d.db.Query("SELECT data FROM person"+cond+" ORDER BY num LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -136,14 +151,20 @@ func (s *Store) PutPeople(device string, people []Person) error {
 		}
 		checked[p.Blob] = true
 	}
-	return s.Write(func(tx *sql.Tx) error {
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return err
+	}
+	defer release()
+	newCount := 0
+	err = write(d.db, func(tx *sql.Tx) error {
 		var seq int64
 		var count int
-		if err := tx.QueryRow("SELECT seq,persons FROM devices WHERE id=?", device).Scan(&seq, &count); err != nil {
+		if err := tx.QueryRow("SELECT seq,persons FROM device").Scan(&seq, &count); err != nil {
 			return err
 		}
-		stmt, err := tx.Prepare(`INSERT INTO people(device,custom,num,name,blob,updated,data) VALUES(?,?,?,?,?,?,?)
- ON CONFLICT(device,custom) DO UPDATE SET name=excluded.name,blob=excluded.blob,updated=excluded.updated,data=excluded.data`)
+		stmt, err := tx.Prepare(`INSERT INTO person(custom,num,name,blob,updated,data) VALUES(?,?,?,?,?,?)
+ ON CONFLICT(custom) DO UPDATE SET name=excluded.name,blob=excluded.blob,updated=excluded.updated,data=excluded.data`)
 		if err != nil {
 			return err
 		}
@@ -159,7 +180,7 @@ func (s *Store) PutPeople(device string, people []Person) error {
 			p.UpdatedAt = now
 			var old Person
 			if count != 0 {
-				old, err = readPerson(tx.QueryRow("SELECT data FROM people WHERE device=? AND custom=?", device, p.CustomID))
+				old, err = readPerson(tx.QueryRow("SELECT data FROM person WHERE custom=?", p.CustomID))
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
@@ -173,39 +194,85 @@ func (s *Store) PutPeople(device string, people []Person) error {
 					p.Name = old.Name
 				}
 			} else {
+				newCount++
 				seq++
 				p.PersonID = seq
 			}
 			if p.Name == "" {
 				return errors.New("姓名不能为空")
 			}
-			if _, err = stmt.Exec(device, p.CustomID, p.PersonID, p.Name, p.Blob, now.UnixMilli(), JSON(p)); err != nil {
+			if _, err = stmt.Exec(p.CustomID, p.PersonID, p.Name, p.Blob, now.UnixMilli(), JSON(p)); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+
+	if err == nil {
+		d.meta.Lock()
+		defer d.meta.Unlock()
+		d.device.Persons += newCount
+	}
+	return err
 }
+
 func (s *Store) DeletePersons(device string, ids []string) error {
-	return s.Write(func(tx *sql.Tx) error {
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return err
+	}
+	defer release()
+	removed := 0
+	err = write(d.db, func(tx *sql.Tx) error {
 		for _, id := range ids {
-			r, err := tx.Exec("DELETE FROM people WHERE device=? AND custom=?", device, id)
+			r, err := tx.Exec("DELETE FROM person WHERE custom=?", id)
 			if err != nil {
 				return err
 			}
-			if n, _ := r.RowsAffected(); n == 0 && len(ids) == 1 {
+			n, err := r.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 && len(ids) == 1 {
 				return sql.ErrNoRows
 			}
+			removed += int(n)
 		}
 		return nil
 	})
+	if err == nil {
+		d.meta.Lock()
+		defer d.meta.Unlock()
+		d.device.Persons -= removed
+	}
+	return err
 }
-func (s *Store) ClearPersons(device string) error {
-	return s.Write(func(tx *sql.Tx) error {
-		if _, e := tx.Exec("DELETE FROM people WHERE device=?", device); e != nil {
-			return e
+
+func (s *Store) DeleteAllPersons(device string) error { return s.clear(device, false) }
+func (s *Store) ClearPersons(device string) error     { return s.clear(device, true) }
+func (s *Store) clear(device string, history bool) error {
+	d, release, err := s.acquire(device)
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = write(d.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM person"); err != nil {
+			return err
 		}
-		_, e := tx.Exec("DELETE FROM records WHERE device=?", device)
-		return e
+		if history {
+			_, err := tx.Exec("DELETE FROM record")
+			return err
+		}
+		return nil
 	})
+	if err == nil {
+		d.meta.Lock()
+		defer d.meta.Unlock()
+		d.device.Persons = 0
+		if history {
+			d.records, d.pending, d.recent = 0, 0, nil
+		}
+	}
+	return err
 }

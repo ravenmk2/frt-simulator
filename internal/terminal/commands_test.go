@@ -3,7 +3,6 @@ package terminal
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -27,7 +26,7 @@ func fixture(t *testing.T) (*Manager, store.Device) {
 		}
 	})
 	d := store.Device{ID: "sim1", Name: "gate", Enabled: true, Config: store.Defaults()}
-	if err = db.Write(func(tx *sql.Tx) error { return store.PutDevice(tx, d, false) }); err != nil {
+	if err = db.CreateDevice(d); err != nil {
 		t.Fatal(err)
 	}
 	m := New(db, 100)

@@ -61,6 +61,6 @@ go run . -sim ../../dist/frt-simulator -check
 
 ## 代码和文档约定
 
-- `internal/store` 负责 SQLite、共享文件和有界消息缓存。`internal/terminal` 处理 MQTT。`internal/scheduler` 管理任务。`internal/server` 提供同源 API、认证、审计和状态流。
+- `internal/store` 负责 SQLite、共享文件和有界消息缓存。管理库、设备库和审计库的 DDL 分别维护在 [schema/](../internal/store/schema/) 下的 `simulator.sql`、`device.sql`、`audit.sql`，由 `go:embed` 嵌入。数据库测试使用临时目录，覆盖跨库批次、删除、目录恢复和连接回收。`internal/terminal` 处理 MQTT。`internal/scheduler` 管理任务。`internal/server` 提供同源 API、认证、审计和状态流。
 - 协议变更先补充报文测试，注明对应协议章节和已实测的行为。避免将模拟器暂定行为记作真机事实。
 - 按功能组织独立提交。长期维护的文档放在 `docs/` 并更新 `AGENTS.md` 索引。过程性需求、调查和原始压测数据在忽略的 `.agents/docs/`。不要提交账号、签名 URL、真实人员资料、照片、运行数据或临时服务地址。

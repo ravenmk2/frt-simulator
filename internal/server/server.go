@@ -23,7 +23,7 @@ type app struct {
 	db       *store.Store
 	manager  *terminal.Manager
 	jobs     *scheduler.Scheduler
-	control  sync.Mutex
+	control  sync.RWMutex
 	throttle throttle
 	metrics  monitor
 	ctx      context.Context
@@ -44,7 +44,10 @@ func New(ctx context.Context, db *store.Store) (http.Handler, func(), error) {
 	}
 	for _, d := range ds {
 		if d.Enabled && reserved[d.ID] {
-			if _, err := db.Exec("UPDATE devices SET enabled=0 WHERE id=?", d.ID); err != nil {
+			if err := db.ChangeDevices(false, func(all map[string]store.Device) ([]store.Device, error) {
+				d.Enabled = false
+				return []store.Device{d}, nil
+			}); err != nil {
 				manager.Close()
 				return nil, nil, err
 			}
@@ -91,6 +94,7 @@ func (a *app) routes() http.Handler {
 	api.POST("/setup", a.login)
 	api.POST("/login", a.login)
 	api.Use(a.require)
+	api.Use(a.deviceAccess)
 	api.POST("/logout", a.logout)
 	api.GET("/users", admin, a.users)
 	api.POST("/users", admin, a.saveUser)
@@ -171,4 +175,14 @@ func finish(c *gin.Context, e error) {
 	} else {
 		ok(c)
 	}
+}
+
+// Let in-flight HTTP operations finish before replacing or deleting devices.
+func (a *app) deviceAccess(c *gin.Context) {
+	switch c.FullPath() {
+	case "/api/people", "/api/people/generate", "/api/people/copy", "/api/people/delete", "/api/recognize", "/api/recognize/preview", "/api/records/replay":
+		a.control.RLock()
+		defer a.control.RUnlock()
+	}
+	c.Next()
 }
