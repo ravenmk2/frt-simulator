@@ -14,8 +14,8 @@ createRoot(document.getElementById('root')!).render(
     button={{ autoInsertSpace: false }}
     theme={{
       token: {
-        colorPrimary: '#007d74',
-        colorInfo: '#007d74',
+        colorPrimary: '#1d60d6',
+        colorInfo: '#1d60d6',
         colorText: '#16283e',
         colorTextSecondary: '#63748b',
         colorBorder: '#d5dee7',

@@ -28,7 +28,7 @@ import { bytes, DeviceSelect, fmt, Heading, NoData, Panel, time, useWorkspace } 
 type Sample = Stats & { t: number }
 type Series = 'rate' | 'messages'
 const series: { field: Series; label: string; color: string }[] = [
-  { field: 'rate', label: '识别记录 / 秒', color: '#00988b' },
+  { field: 'rate', label: '识别记录 / 秒', color: '#005989' },
   { field: 'messages', label: 'MQTT 消息 / 秒', color: '#517be2' },
 ]
 
@@ -213,7 +213,7 @@ export function Dashboard({
           }
         >
           <div className="ring-wrap">
-            <div className="ring" style={{ background: 'conic-gradient(#079989 ' + ring + '%, #eaf0f3 0)' }}>
+            <div className="ring" style={{ background: 'conic-gradient(#2572df ' + ring + '%, #eaf0f3 0)' }}>
               <div>
                 <strong>{s?.total ? fmt(ring) + '%' : '—'}</strong>
                 <small>在线率</small>

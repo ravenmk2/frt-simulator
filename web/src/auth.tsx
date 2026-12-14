@@ -40,17 +40,17 @@ function Illustration() {
     <svg viewBox="0 0 480 300" fill="none" aria-hidden="true" className="illustration">
       <defs>
         <linearGradient id="screen" x2="1" y2="1">
-          <stop stopColor="#205363" />
+          <stop stopColor="#214f87" />
           <stop offset="1" stopColor="#10263f" />
         </linearGradient>
         <linearGradient id="scan">
-          <stop stopColor="#42ffe0" stopOpacity="0" />
-          <stop offset=".5" stopColor="#69ffe1" />
-          <stop offset="1" stopColor="#42ffe0" stopOpacity="0" />
+          <stop stopColor="#51b7ff" stopOpacity="0" />
+          <stop offset=".5" stopColor="#8ddaff" />
+          <stop offset="1" stopColor="#51b7ff" stopOpacity="0" />
         </linearGradient>
       </defs>
       {[112, 144, 184].map((r) => (
-        <circle key={r} cx="240" cy="150" r={r} stroke="#41888e" strokeDasharray="4 7" opacity=".5" />
+        <circle key={r} cx="240" cy="150" r={r} stroke="#457db8" strokeDasharray="4 7" opacity=".5" />
       ))}
       {[
         [69, 86],
@@ -59,24 +59,24 @@ function Illustration() {
         [425, 202],
       ].map(([x, y]) => (
         <g key={x}>
-          <path d={'M240 150 H' + (x + 240) / 2 + ' V' + y + ' H' + x} stroke="#398486" />
-          <circle cx={x} cy={y} r="15" fill="#123346" stroke="#2a6e73" />
-          <circle cx={x} cy={y} r="5" fill="#50decc" />
+          <path d={'M240 150 H' + (x + 240) / 2 + ' V' + y + ' H' + x} stroke="#3979b9" />
+          <circle cx={x} cy={y} r="15" fill="#132f55" stroke="#3265a2" />
+          <circle cx={x} cy={y} r="5" fill="#5eb8ff" />
         </g>
       ))}
-      <rect x="166" y="43" width="148" height="214" rx="22" fill="#0d2135" stroke="#74c5c5" strokeWidth="2" />
+      <rect x="166" y="43" width="148" height="214" rx="22" fill="#0d2135" stroke="#80baff" strokeWidth="2" />
       <rect x="174" y="51" width="132" height="198" rx="16" fill="url(#screen)" />
-      <circle cx="240" cy="68" r="5" stroke="#74c5c5" />
-      <circle cx="240" cy="68" r="2" fill="#81f9e9" />
-      <path d="M192 111v-13h13m70 0h13v13m0 65v13h-13m-70 0h-13v-13" stroke="#67e0c7" strokeWidth="2" />
+      <circle cx="240" cy="68" r="5" stroke="#80baff" />
+      <circle cx="240" cy="68" r="2" fill="#9adaff" />
+      <path d="M192 111v-13h13m70 0h13v13m0 65v13h-13m-70 0h-13v-13" stroke="#66baff" strokeWidth="2" />
       <path
         d="M240 111c15 0 21 12 21 26s-10 26-21 26-21-12-21-26 6-26 21-26Zm-32 70q32-29 64 0"
-        stroke="#7bc6ce"
+        stroke="#8ec5ff"
         strokeWidth="2"
       />
-      <path d="m220 132 42 0-22 30-20-30 20-21 22 21-22 11-20-11m20-21v51" stroke="#72c6bc" opacity=".55" />
+      <path d="m220 132 42 0-22 30-20-30 20-21 22 21-22 11-20-11m20-21v51" stroke="#75b3ff" opacity=".55" />
       <path d="M146 140h188" stroke="url(#scan)" strokeWidth="3" />
-      <path d="M222 225h36" stroke="#50decc" strokeWidth="4" strokeLinecap="round" />
+      <path d="M222 225h36" stroke="#5eb8ff" strokeWidth="4" strokeLinecap="round" />
     </svg>
   )
 }
