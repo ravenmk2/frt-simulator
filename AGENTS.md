@@ -22,7 +22,7 @@ frt-simulator/
 - [docs/architecture.md](docs/architecture.md) · 会话、任务、独立设备库、删除恢复和监控指标
 - [docs/configuration.md](docs/configuration.md) · 服务、构建版本及设备配置参考
 - [docs/deployment.md](docs/deployment.md) · Linux 容器、Windows、数据目录和备份恢复
-- [docs/user-guide.md](docs/user-guide.md) · 管理、识别调试、压测场景与故障排查
+- [docs/user-guide.md](docs/user-guide.md) · 管理、识别调试、压测场景与 WebSocket、MQTT 故障排查
 - [docs/protocol.md](docs/protocol.md) · MQTT 消息矩阵及真机差异
 - [docs/development.md](docs/development.md) · 构建、版本注入、测试和验收方法
 - [tools/lab/README.md](tools/lab/README.md) · 隔离联测及压力工具参数

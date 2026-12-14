@@ -44,6 +44,7 @@ test('initialize a private instance, create terminals and preview an offline eve
     await page.locator('input[type=password]').fill(randomBytes(16).toString('hex'))
     await button(/创建并登录/).click()
     await expect(page.locator('nav')).toBeVisible()
+    await expect(page.getByText('实时连接', {exact:true})).toBeVisible()
     await nav('devices')
     await button(/创建设备/).click()
     await page.getByPlaceholder('例如 FRT-0001').fill('E2E-001')
